@@ -1438,15 +1438,14 @@ void main()
 
   vec2 bndFragCoord = vec2(fragCoord.x, clamp(fragCoord.y, 0., resolution.y)); // bound y within range
   // Smooth clouds: Hermite-interpolated samples restore soft edges (avoids blocky cells).
-  // Optional cloudVisualSoften adds multi-cell soft upsample of CLOUD/precip only.
+  // Soft upsample of CLOUD is gated hard — it was a repeated TDR source with particles.
   // When off, keep distance-LOD cheap path (nearest / linear bilerp).
   bool farZoom = view[2] / resolution.x <= 0.0025;
-  // Soft upsample is wasted when cells are sub-pixel (far) or quality is already cheap.
-  float softCloudQuality = (farZoom || visualQuality < 0.45) ? 0.0 : visualQuality;
+  float softCloudQuality = 0.0;
   if (smoothClouds > 0.5) {
     base = smoothBilerpWallVis(baseTex, wallTex, bndFragCoord);
-    water = cloudVisualSoften > 0.001
-      ? softCloudBilerpWallVis(waterTex, wallTex, bndFragCoord, cloudVisualSoften, softCloudQuality)
+    water = cloudVisualSoften > 0.001 && visualQuality >= 0.85 && !farZoom
+      ? softCloudBilerpWallVis(waterTex, wallTex, bndFragCoord, min(cloudVisualSoften, 0.6), softCloudQuality)
       : smoothBilerpWallVis(waterTex, wallTex, bndFragCoord);
   } else if (farZoom || visualQuality < 0.45) {
     base = texture(baseTex, bndFragCoord * texelSize);
@@ -1720,8 +1719,8 @@ void main()
         vec2 airUV = airFC * texelSize;
         vec2 airBnd = vec2(airFC.x, clamp(airFC.y, 0., resolution.y));
         vec4 airWater = smoothClouds > 0.5
-          ? (cloudVisualSoften > 0.001
-            ? softCloudBilerpWallVis(waterTex, wallTex, airBnd, cloudVisualSoften, softCloudQuality)
+          ? (cloudVisualSoften > 0.001 && visualQuality >= 0.85 && !farZoom
+            ? softCloudBilerpWallVis(waterTex, wallTex, airBnd, min(cloudVisualSoften, 0.6), softCloudQuality)
             : smoothBilerpWallVis(waterTex, wallTex, airBnd))
           : ((farZoom || visualQuality < 0.45)
             ? texture(waterTex, airBnd * texelSize)
