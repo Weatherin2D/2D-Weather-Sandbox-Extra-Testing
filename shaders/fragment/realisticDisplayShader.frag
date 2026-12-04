@@ -24,6 +24,9 @@ uniform sampler2D customSurfaceAtlas;
 uniform sampler2D dropletSizeTex;
 uniform sampler2D lightningTex;
 uniform sampler2D lightningDataTex;
+// Optional fluffy cumulus puff atlas (6×4). Bound only when a free tex unit exists.
+uniform sampler2D cloudPuffTex;
+uniform float useCloudPuffAtlas;
 
 uniform sampler2D ambientLightTex;
 uniform sampler2D lightningOnLightTex;

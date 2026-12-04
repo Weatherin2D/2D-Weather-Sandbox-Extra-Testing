@@ -21794,7 +21794,7 @@ function drawSkewWindBarb(ctx, stemX, y, uMs, vMs)
   gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
 
   // load shaders
-  const SHADER_ASSET_VERSION = 102; // bump to bust CDN/browser cache after shader edits
+  const SHADER_ASSET_VERSION = 103; // bump to bust CDN/browser cache after shader edits
 
   var commonSource = await loadSourceFile('shaders/common.glsl');
   var commonDisplaySource = await loadSourceFile('shaders/commonDisplay.glsl');
@@ -22456,6 +22456,9 @@ function drawSkewWindBarb(ctx, stemX, y, uMs, vMs)
 
   // Static texures:
   const noiseTexture = gl.createTexture();
+  const cloudPuffAtlasTexture = gl.createTexture();
+  let cloudPuffAtlasUnit = -1; // set after querying MAX_TEXTURE_IMAGE_UNITS
+  let cloudPuffAtlasReady = false;
   const A380Texture = gl.createTexture();
   const A380_R_Texture = gl.createTexture();
   const A380GearTexture = gl.createTexture();
@@ -22981,6 +22984,27 @@ function drawSkewWindBarb(ctx, stemX, y, uMs, vMs)
   gl.generateMipmap(gl.TEXTURE_2D);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST_MIPMAP_LINEAR);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+
+  // Fluffy cumulus particle atlas (optional — needs a free texture unit above 0–15).
+  {
+    const maxUnits = gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS) || 16;
+    cloudPuffAtlasUnit = maxUnits > 16 ? 16 : -1;
+    // Prefer unit 16 when available; otherwise keep procedural fluff (still soft smoke).
+    try {
+      const puffImg = await loadImage('resources/img/cloudPuffAtlas.png?v=' + SHADER_ASSET_VERSION);
+      gl.bindTexture(gl.TEXTURE_2D, cloudPuffAtlasTexture);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, puffImg.width, puffImg.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, puffImg);
+      gl.generateMipmap(gl.TEXTURE_2D);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      cloudPuffAtlasReady = true;
+    } catch (e) {
+      cloudPuffAtlasReady = false;
+      console.warn('Cloud puff atlas not loaded; using procedural fluff.', e);
+    }
+  }
 
   // gl.texParameteri(
   //     gl.TEXTURE_2D, gl.TEXTURE_WRAP_S,
@@ -26047,6 +26071,15 @@ function drawSkewWindBarb(ctx, stemX, y, uMs, vMs)
   gl.uniform1i(gl.getUniformLocation(realisticDisplayProgram, 'noiseTex'), 4);
   gl.uniform1i(gl.getUniformLocation(realisticDisplayProgram, 'surfaceTextureMap'), 5);
   gl.uniform1i(gl.getUniformLocation(realisticDisplayProgram, 'customSurfaceAtlas'), 15);
+  // Cloud puff atlas: use unit 16 when the GPU exposes it; else sampler is bound to noise (unused).
+  {
+    const maxUnits = gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS) || 16;
+    cloudPuffAtlasUnit = maxUnits > 16 ? 16 : -1;
+    const puffUnit = cloudPuffAtlasUnit >= 0 ? cloudPuffAtlasUnit : 4;
+    gl.uniform1i(gl.getUniformLocation(realisticDisplayProgram, 'cloudPuffTex'), puffUnit);
+    gl.uniform1f(gl.getUniformLocation(realisticDisplayProgram, 'useCloudPuffAtlas'),
+      (cloudPuffAtlasReady && cloudPuffAtlasUnit >= 0) ? 1.0 : 0.0);
+  }
   gl.uniform1i(gl.getUniformLocation(realisticDisplayProgram, 'curlTex'), 6);
   gl.uniform1i(gl.getUniformLocation(realisticDisplayProgram, 'dropletSizeTex'), 6);
   gl.uniform1i(gl.getUniformLocation(realisticDisplayProgram, 'lightningTex'), 7);
@@ -33051,6 +33084,13 @@ function drawSkewWindBarb(ctx, stemX, y, uMs, vMs)
       gl.bindTexture(gl.TEXTURE_2D, smokeTexture_1);
       gl.activeTexture(gl.TEXTURE15);
       gl.bindTexture(gl.TEXTURE_2D, customSurfaceAtlas);
+      if (cloudPuffAtlasReady && cloudPuffAtlasUnit >= 0) {
+        gl.activeTexture(gl.TEXTURE0 + cloudPuffAtlasUnit);
+        gl.bindTexture(gl.TEXTURE_2D, cloudPuffAtlasTexture);
+        gl.uniform1f(gl.getUniformLocation(realisticDisplayProgram, 'useCloudPuffAtlas'), 1.0);
+      } else {
+        gl.uniform1f(gl.getUniformLocation(realisticDisplayProgram, 'useCloudPuffAtlas'), 0.0);
+      }
 
       uploadProceduralLightningUniforms();
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); // draw to hdr framebuffer
