@@ -466,8 +466,9 @@ vec4 softCloudBilerpWallVis(sampler2D tex, isampler2D wallTex, vec2 pos, float s
   if (center[1] + center[2] < 1e-5)
     return center;
 
-  float radius = mix(0.55, 2.0, s * 0.5);
-  float blend = clamp(s * 0.72, 0.0, 1.0);
+  // Wider soft upsample so low-res cloud/precip edges stop looking like stairs.
+  float radius = mix(0.85, 3.2, s * 0.5);
+  float blend = clamp(s * 0.88, 0.0, 1.0);
 
   vec4 acc = center * 1.4;
   float wsum = 1.4;

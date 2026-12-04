@@ -1,13 +1,11 @@
-// Display-only soft particle cloud look (MeteoLab-inspired).
-// Reads simulation cloud water — never writes back to simulation textures.
+// Display-only soft particle / photographic cloud look.
+// Target: soft cauliflower tops, dark flat bases, feathered edges — not sim-cell pixels.
+// Reads simulation cloud/precip — never writes back.
 //
-// Instead of filling each condensed cell as a solid white pixel, cloud mass is
-// drawn as overlapping soft circular particles with cauliflower billow structure.
 // Requires uniforms from the including display shader:
 //   noiseTex, waterTex, texelSize, resolution, visualQuality, iterNum,
-//   cloudShadowStrength, sunAngle
+//   cloudShadowStrength, view
 
-// Cheap 2D hash in [0,1]^2 — particle jitter / size seeds.
 vec2 cloudPartHash22(vec2 p)
 {
   vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
@@ -20,44 +18,98 @@ float cloudPartHash11(vec2 p)
   return cloudPartHash22(p).x;
 }
 
-// Soft circular kernel (matches MeteoLab precip sprite softness).
 float cloudPartSoftDisk(vec2 delta, float radius)
 {
   float r = max(radius, 1e-4);
   float d = length(delta) / r;
-  // Soft core + soft falloff — reads as a round particle, not a hard pixel.
-  float core = exp(-d * d * 2.8);
-  float halo = exp(-d * d * 0.85) * 0.35;
-  return clamp(core + halo, 0.0, 1.0);
+  return clamp(exp(-d * d * 2.4) + exp(-d * d * 0.55) * 0.42, 0.0, 1.0);
 }
 
-// Multi-octave detail from baked noiseTex (LOD-gated).
 float cloudPartFBM(vec2 worldPos, float time, float quality)
 {
-  vec2 uv = worldPos * vec2(0.0026, 0.0030) + vec2(time * 0.00038, time * 0.00028);
-  float n0 = texture(noiseTex, uv * 0.10 + 0.21).r;
-  float n1 = texture(noiseTex, uv * 0.36 + 4.13).r;
-  float n2 = quality >= 0.50 ? texture(noiseTex, uv * 1.05 + 8.47).r : n1;
-  float n3 = quality >= 0.70 ? texture(noiseTex, uv * 2.35 + 12.9).r : n2;
-  return n0 * 0.45 + n1 * 0.30 + n2 * 0.16 + n3 * 0.09;
+  vec2 uv = worldPos * vec2(0.0024, 0.0028) + vec2(time * 0.00032, time * 0.00024);
+  float n0 = texture(noiseTex, uv * 0.09 + 0.21).r;
+  float n1 = texture(noiseTex, uv * 0.32 + 4.13).r;
+  float n2 = quality >= 0.45 ? texture(noiseTex, uv * 0.95 + 8.47).r : n1;
+  float n3 = quality >= 0.65 ? texture(noiseTex, uv * 2.20 + 12.9).r : n2;
+  float n4 = quality >= 0.85 ? texture(noiseTex, uv * 4.80 + 21.3).r : n3;
+  return n0 * 0.40 + n1 * 0.28 + n2 * 0.16 + n3 * 0.10 + n4 * 0.06;
 }
 
-// Ridged FBM for cauliflower / cumulus lobes (MeteoLab billow look).
 float cloudPartRidge(vec2 worldPos, float time, float quality)
 {
-  float n = cloudPartFBM(worldPos * 1.40 + 9.1, time * 0.9, quality);
+  float n = cloudPartFBM(worldPos * 1.45 + 9.1, time * 0.9, quality);
   return 1.0 - abs(n * 2.0 - 1.0);
+}
+
+// Wide soft density reconstruction — kills stair-step cell edges by spilling
+// cloud mass several cells into clear air (display-only).
+vec2 cloudWideSoftFields(vec2 cloudUV, float quality)
+{
+  // x = cloud liquid, y = precip
+  float c0 = smoothCloudWater(waterTex, cloudUV, resolution);
+  float p0 = texture(waterTex, cloudUV)[PRECIPITATION];
+  if (quality < 0.35)
+    return vec2(c0, p0);
+
+  // Separable-ish diamond + diagonals. Radius grows with quality.
+  float reach = mix(1.4, 3.6, clamp(quality, 0.0, 1.0));
+  vec2 px = texelSize * reach;
+
+  float cAcc = c0 * 2.2;
+  float pAcc = p0 * 2.2;
+  float wSum = 2.2;
+
+  // Cross
+  vec2 o1 = vec2(px.x, 0.0);
+  vec2 o2 = vec2(0.0, px.y);
+  vec2 o3 = vec2(px.x * 1.7, 0.0);
+  vec2 o4 = vec2(0.0, px.y * 1.7);
+
+  float wNear = 1.15;
+  float wFar = 0.55;
+  float wDiag = 0.70;
+
+  #define CLOUD_SOFT_TAP(off, wt) \
+  { \
+    vec2 u = clamp(cloudUV + (off), vec2(0.001), vec2(0.999)); \
+    float c = smoothCloudWater(waterTex, u, resolution); \
+    float p = texture(waterTex, u)[PRECIPITATION]; \
+    cAcc += c * (wt); pAcc += p * (wt); wSum += (wt); \
+  }
+
+  CLOUD_SOFT_TAP(o1, wNear)
+  CLOUD_SOFT_TAP(-o1, wNear)
+  CLOUD_SOFT_TAP(o2, wNear)
+  CLOUD_SOFT_TAP(-o2, wNear)
+  CLOUD_SOFT_TAP(o3, wFar)
+  CLOUD_SOFT_TAP(-o3, wFar)
+  CLOUD_SOFT_TAP(o4, wFar)
+  CLOUD_SOFT_TAP(-o4, wFar)
+
+  if (quality >= 0.55) {
+    vec2 d1 = vec2(px.x, px.y) * 1.15;
+    vec2 d2 = vec2(px.x, -px.y) * 1.15;
+    CLOUD_SOFT_TAP(d1, wDiag)
+    CLOUD_SOFT_TAP(-d1, wDiag)
+    CLOUD_SOFT_TAP(d2, wDiag)
+    CLOUD_SOFT_TAP(-d2, wDiag)
+  }
+
+  #undef CLOUD_SOFT_TAP
+
+  return vec2(cAcc, pAcc) / max(wSum, 1e-5);
 }
 
 struct CloudParticleShading {
   float visualWeight;
   float opacity;
+  float precipSoft;
   vec3 albedo;
   float particleCover;
   float billow;
 };
 
-// Build soft-particle cloud coverage + albedo from sim density (read-only).
 CloudParticleShading shadeParticleCloud(
   float cloudwater,
   float precip,
@@ -73,159 +125,169 @@ CloudParticleShading shadeParticleCloud(
   CloudParticleShading outShade;
   outShade.particleCover = 0.0;
   outShade.billow = 0.5;
+  outShade.precipSoft = max(precip, 0.0);
 
   float q = clamp(visualQuality, 0.0, 1.0);
   float ds = max(densScale, 0.01);
 
-  // Hermite-smoothed density for soft presence (avoids stair-step cells).
-  float smoothD = smoothCloudWater(waterTex, cloudUV, resolution);
-  float dens = max(mix(cloudwater, smoothD, 0.72), 0.0);
-  float presence = smoothstep(0.004, 0.14, dens);
+  // Domain-warp the sample UV so silhouettes aren't axis-aligned to the grid.
+  float warpN0 = cloudPartFBM(worldPos * 0.55 + 3.7, iterNum * 0.7, q);
+  float warpN1 = cloudPartFBM(worldPos * 0.55 + 11.2, iterNum * 0.65, q);
+  float warpAmp = mix(1.2, 2.8, q); // in sim-cells
+  vec2 warpedUV = cloudUV + vec2(warpN0 - 0.5, warpN1 - 0.5) * texelSize * warpAmp;
+  warpedUV = clamp(warpedUV, vec2(0.001), vec2(0.999));
 
-  // --- Soft particle lattice (display-only; no sim writeback) ---
-  // Particle spacing in sim-pixels: denser when zoomed / high quality.
+  // Wide soft fields kill pixel stairs; warp breaks rectangular outlines.
+  vec2 softFields = cloudWideSoftFields(warpedUV, q);
+  float dens = max(mix(max(cloudwater, 0.0), softFields.x, 0.92), 0.0);
+  float precipSoft = max(mix(max(precip, 0.0), softFields.y, 0.88), 0.0);
+  outShade.precipSoft = precipSoft;
+
+  float presence = smoothstep(0.002, 0.10, dens);
+
+  // --- Soft particle lattice: disks spill across cell boundaries ---
   float zoomNorm = clamp(view[2] / max(resolution.x, 1.0), 0.0, 1.0);
-  float cellPx = mix(3.6, 1.55, clamp(q, 0.0, 1.0));
-  cellPx *= mix(1.35, 0.85, smoothstep(0.0015, 0.012, zoomNorm));
+  // Larger particles = softer, less pixel-like. Zoom-in still keeps some grain.
+  float cellPx = mix(4.8, 2.2, clamp(q, 0.0, 1.0));
+  cellPx *= mix(1.25, 0.90, smoothstep(0.0015, 0.012, zoomNorm));
 
   vec2 grid = worldPos / max(cellPx, 1e-3);
   vec2 baseCell = floor(grid);
   float cover = 0.0;
   float lightBias = 0.0;
 
-  // 3x3 neighbor particles — enough overlap for continuous bodies without
-  // looking like filled pixels. Quality gates the outer ring.
-  int extent = q >= 0.55 ? 2 : 1;
+  int extent = q >= 0.50 ? 2 : 1;
   for (int oy = -2; oy <= 2; oy++) {
-    if (oy < -extent || oy > extent)
-      continue;
+    if (oy < -extent || oy > extent) continue;
     for (int ox = -2; ox <= 2; ox++) {
-      if (ox < -extent || ox > extent)
-        continue;
+      if (ox < -extent || ox > extent) continue;
 
       vec2 cellId = baseCell + vec2(float(ox), float(oy));
       vec2 rnd = cloudPartHash22(cellId + vec2(17.1, 9.3));
-      // Slow drift so particles feel alive without tracking wind for every sprite.
       vec2 drift = vec2(
-        sin(iterNum * 0.011 + rnd.x * 6.28) * 0.12,
-        cos(iterNum * 0.009 + rnd.y * 6.28) * 0.10);
-      vec2 center = cellId + rnd * 0.92 + drift;
+        sin(iterNum * 0.009 + rnd.x * 6.28) * 0.14,
+        cos(iterNum * 0.007 + rnd.y * 6.28) * 0.12);
+      vec2 center = cellId + rnd * 0.88 + drift;
 
-      // Primary particle.
-      {
-        vec2 delta = grid - center;
-        // Size grows with local density — sparse condensation = small soft disks.
-        float sizeMul = mix(0.55, 1.55, clamp(dens * 0.22 + rnd.y * 0.35, 0.0, 1.0));
-        float disk = cloudPartSoftDisk(delta, sizeMul);
-        float localPresence = presence * smoothstep(0.003, 0.10, dens);
-        float amp = mix(0.55, 1.25, clamp(dens * 0.18, 0.0, 1.0));
-        float w = disk * localPresence * amp;
-        cover += w;
-        lightBias += w * (0.55 + 0.45 * clamp(0.5 - delta.y, 0.0, 1.0));
-      }
+      // Sample density at the particle center so cloudy neighbors spill soft
+      // disks into this fragment (the key anti-pixel fix).
+      vec2 pWorld = center * cellPx;
+      vec2 pUV = clamp(pWorld * texelSize, vec2(0.001), vec2(0.999));
+      float pDens = smoothCloudWater(waterTex, pUV, resolution);
+      // Cheap presence gate — skip empty neighbor particles.
+      if (pDens < 0.004 && dens < 0.004)
+        continue;
 
-      // Secondary particle in dense cells (fills gaps without solid fill).
-      float secondary = dens > 0.08 ? cloudPartHash11(cellId + 31.7) : 1.0;
-      if (dens > 0.25 && secondary > 0.45) {
+      vec2 delta = grid - center;
+      float sizeMul = mix(0.85, 2.15, clamp(pDens * 0.18 + rnd.y * 0.40, 0.0, 1.0));
+      // Extra soft halo so edges feather like the photo reference.
+      float disk = cloudPartSoftDisk(delta, sizeMul);
+      float amp = mix(0.70, 1.45, clamp(pDens * 0.20, 0.0, 1.0));
+      float w = disk * smoothstep(0.003, 0.12, pDens) * amp;
+      cover += w;
+      lightBias += w * (0.45 + 0.55 * clamp(0.55 - delta.y, 0.0, 1.0));
+
+      // Second particle in denser cores.
+      if (pDens > 0.18 && cloudPartHash11(cellId + 31.7) > 0.40) {
         vec2 rnd2 = cloudPartHash22(cellId + vec2(41.2, 7.9));
-        vec2 pCenter = cellId + rnd2 * 0.85 + drift * 0.6;
-        vec2 delta = grid - pCenter;
-        float sizeMul = mix(0.55, 1.55, clamp(dens * 0.22 + rnd2.y * 0.35, 0.0, 1.0));
-        float disk = cloudPartSoftDisk(delta, sizeMul);
-        float localPresence = presence * smoothstep(0.003, 0.10, dens);
-        float amp = mix(0.55, 1.25, clamp(dens * 0.18, 0.0, 1.0));
-        float w = disk * localPresence * amp * 0.85;
-        cover += w;
-        lightBias += w * (0.55 + 0.45 * clamp(0.5 - delta.y, 0.0, 1.0));
+        vec2 c2 = cellId + rnd2 * 0.80 + drift * 0.55;
+        vec2 d2 = grid - c2;
+        float s2 = mix(0.75, 1.90, clamp(pDens * 0.18 + rnd2.y * 0.35, 0.0, 1.0));
+        float w2 = cloudPartSoftDisk(d2, s2) * smoothstep(0.003, 0.12, pDens) * amp * 0.80;
+        cover += w2;
+        lightBias += w2 * (0.45 + 0.55 * clamp(0.55 - d2.y, 0.0, 1.0));
       }
     }
   }
 
-  // Normalize particle coverage into a soft 0..~1.4 field.
-  float particleCover = clamp(cover * 0.42, 0.0, 1.55);
+  float particleCover = clamp(cover * 0.38, 0.0, 1.65);
   outShade.particleCover = particleCover;
 
-  // Cauliflower / billow structure from ridged noise (MeteoLab-style towers).
   float fbm = cloudPartFBM(worldPos, iterNum, q);
   float ridge = cloudPartRidge(worldPos, iterNum, q);
   outShade.billow = ridge;
 
-  // Edge erosion + lobe push so silhouettes aren't rectangular cells.
-  float edgeBreak = (fbm - 0.48) * 0.28 * presence;
-  float lobePush = (ridge - 0.42) * 0.18 * presence
-    * (1.0 - smoothstep(0.55, 0.95, presence));
+  // Strong cauliflower silhouette: ridged lobes + FBM erosion on the soft field.
+  float edgeBreak = (fbm - 0.50) * 0.42 * presence;
+  float lobePush = (ridge - 0.40) * 0.30 * presence
+    * (1.0 - smoothstep(0.50, 0.95, presence));
   float visualDensity = max(dens + edgeBreak + lobePush, 0.0);
 
-  // Particle field modulates density: sparse condensation → soft disks;
-  // dense cores → overlapping particles fill like a volumetric body.
-  float particulate = mix(particleCover, max(particleCover, 0.85), smoothstep(0.12, 0.55, dens));
-  // Ridged billows punch soft holes / create lobes inside the body.
-  particulate *= mix(0.72, 1.22, ridge);
-  visualDensity *= mix(0.35, 1.0, clamp(particulate, 0.0, 1.0));
+  // Particles define the body. Soft-blurred density provides mass; particle
+  // cover feathers edges so nothing snaps to a cell rectangle.
+  float particulate = clamp(particleCover, 0.0, 1.55);
+  // Empty of particles but still soft density → faint mist (photo wisps).
+  particulate = max(particulate, smoothstep(0.02, 0.18, dens) * 0.35);
+  particulate *= mix(0.78, 1.28, ridge);
+  visualDensity *= clamp(particulate, 0.0, 1.35);
 
-  float cloudWeight = max(visualDensity * 13.6 * ds, 0.0);
+  float cloudWeight = max(visualDensity * 12.5 * ds, 0.0);
   outShade.visualWeight = cloudWeight;
 
   float opacity = clamp(1.0 - (1.0 / (1.0 + cloudWeight)), 0.0, 1.0);
-  opacity = pow(opacity, 1.0 / clamp(soft, 0.15, 2.5));
-  // Extra particle-edge breakup so soft blobs don't merge into solid white slabs.
-  float edgePresence = presence * (1.0 - smoothstep(0.35, 0.90, opacity));
-  float wispBreak = (cloudPartFBM(worldPos * 2.1 + 5.0, iterNum * 1.1, q) - 0.5) * 0.20 * edgePresence;
-  opacity = clamp(opacity + wispBreak, 0.0, 1.0);
-  // Thin single-cell condensation: force soft particle alpha instead of a hard pixel.
-  float sparseSoft = particleCover * smoothstep(0.004, 0.06, dens) * (1.0 - smoothstep(0.08, 0.35, dens));
-  opacity = max(opacity, sparseSoft * 0.55);
-  outShade.opacity = opacity;
+  // Higher softness → more feathered edges (photo look).
+  float softPow = 1.0 / clamp(soft * 1.35, 0.20, 3.0);
+  opacity = pow(opacity, softPow);
 
-  // Neutral reflectance for the existing finalLight pass.
-  float densBright = 1.0 / (visualDensity * 0.0055 + 1.0);
+  // Feather the rim harder — kill hard cell outlines.
+  float rim = presence * (1.0 - smoothstep(0.18, 0.78, opacity));
+  float wisp = (cloudPartFBM(worldPos * 2.4 + 5.0, iterNum * 1.05, q) - 0.5) * 0.28 * rim;
+  wisp += (ridge - 0.5) * 0.16 * rim;
+  opacity = clamp(opacity + wisp, 0.0, 1.0);
+
+  // Soft particle coverage itself as alpha near edges.
+  float softEdge = particleCover * smoothstep(0.002, 0.08, dens);
+  opacity = max(opacity, softEdge * 0.42);
+  // Extra edge feather: never allow a hard 0/1 snap at cell boundaries.
+  opacity *= smoothstep(0.0, 0.08, opacity + softEdge * 0.25);
+  outShade.opacity = clamp(opacity, 0.0, 1.0);
+
+  // --- Photographic albedo: bright cauliflower top, dark flat base ---
+  float densBright = 1.0 / (visualDensity * 0.0045 + 1.0);
   vec3 baseAlbedo = densBright * brightTint;
 
-  // Per-particle mottling (soft grain, not grid pixels).
-  float mottling = ((fbm - 0.5) * 0.12 + (ridge - 0.5) * 0.08)
-    * smoothstep(0.05, 0.45, visualDensity) * dayMask;
+  float mottling = ((fbm - 0.5) * 0.10 + (ridge - 0.5) * 0.12)
+    * smoothstep(0.04, 0.40, visualDensity) * dayMask;
   baseAlbedo *= (1.0 + mottling);
 
-  float thickMask = smoothstep(0.22, 0.80, opacity);
-  float litSmooth = smoothstep(0.03, 0.22, lit);
+  float thickMask = smoothstep(0.18, 0.78, opacity);
+  float litSmooth = smoothstep(0.02, 0.28, lit);
   float inShadow = (1.0 - litSmooth) * thickMask;
 
   vec3 albedo = mix(baseAlbedo, baseAlbedo * darkTint, inShadow * cloudShadowStrength);
 
-  // Particle-top highlights — soft disks catch light on the upper edge.
-  float partLit = 0.0;
-  if (cover > 1e-4)
-    partLit = clamp(lightBias / cover, 0.0, 1.0);
-  albedo = mix(albedo, baseAlbedo * vec3(1.10, 1.07, 0.98), partLit * litSmooth * dayMask * 0.35 * thickMask);
+  // Particle-top highlights (sunlit cauliflower).
+  float partLit = cover > 1e-4 ? clamp(lightBias / cover, 0.0, 1.0) : 0.0;
+  albedo = mix(albedo, brightTint * vec3(1.18, 1.12, 1.04),
+    partLit * litSmooth * dayMask * 0.48 * thickMask * mix(0.7, 1.25, ridge));
 
-  // Convective tower cue from vertical gradient (read-only).
-  float below = smoothCloudWater(waterTex, cloudUV - vec2(0.0, texelSize.y), resolution);
-  float above = smoothCloudWater(waterTex, cloudUV + vec2(0.0, texelSize.y), resolution);
+  // Vertical structure from soft density gradient.
+  float below = smoothCloudWater(waterTex, warpedUV - vec2(0.0, texelSize.y * 1.5), resolution);
+  float above = smoothCloudWater(waterTex, warpedUV + vec2(0.0, texelSize.y * 1.5), resolution);
   float vertGrad = above - below;
-  float tower = smoothstep(0.006, 0.048, vertGrad)
-    * smoothstep(0.05, 0.45, visualDensity)
+
+  // Tower tops: bright white like the photo.
+  float tower = smoothstep(0.004, 0.045, vertGrad)
+    * smoothstep(0.04, 0.40, visualDensity)
     * litSmooth * dayMask;
-  tower *= mix(0.75, 1.25, ridge);
-  albedo = mix(albedo, baseAlbedo * vec3(1.12, 1.08, 0.98), tower * 0.42);
+  tower *= mix(0.70, 1.35, ridge);
+  albedo = mix(albedo, brightTint * vec3(1.22, 1.16, 1.06), tower * 0.58);
 
-  // Cooler / darker bases.
-  float baseShade = smoothstep(0.0, -0.035, -vertGrad) * thickMask
-    * smoothstep(0.04, 0.38, visualDensity);
-  albedo = mix(albedo, albedo * mix(darkTint, vec3(0.44, 0.50, 0.64), 0.55), baseShade * 0.55);
+  // Flat dark base under the tower.
+  float baseShade = smoothstep(0.0, -0.030, -vertGrad) * thickMask
+    * smoothstep(0.03, 0.35, visualDensity);
+  float lowInColumn = 1.0 - smoothstep(0.10, 0.48, cloudUV.y);
+  baseShade *= mix(0.45, 1.0, lowInColumn);
+  // Also darken when precip hangs under the cloud (photo microburst look).
+  baseShade = max(baseShade, smoothstep(0.04, 0.28, precipSoft) * thickMask * 0.55);
+  vec3 baseCool = vec3(0.28, 0.34, 0.46);
+  albedo = mix(albedo, albedo * mix(darkTint, baseCool, 0.65), baseShade * 0.78);
 
-  // Storm core charcoal-blue (never pure black).
-  float stormCore = inShadow * smoothstep(0.10, 0.58, visualDensity) * thickMask;
-  vec3 stormTint = mix(darkTint, vec3(0.36, 0.42, 0.55), 0.48);
-  albedo = mix(albedo, baseAlbedo * stormTint, stormCore * 0.50);
+  // Storm core charcoal (never pure black).
+  float stormCore = max(inShadow, baseShade * 0.7) * smoothstep(0.08, 0.50, visualDensity) * thickMask;
+  vec3 stormTint = mix(darkTint, vec3(0.32, 0.38, 0.50), 0.55);
+  albedo = mix(albedo, baseAlbedo * stormTint, stormCore * 0.55);
 
-  // Anvil hint when precip sits high in dense cloud.
-  float anvil = smoothstep(0.18, 0.52, visualDensity)
-    * smoothstep(0.02, 0.22, precip)
-    * smoothstep(0.32, 0.72, cloudUV.y)
-    * dayMask;
-  float anvilLum = dot(albedo, vec3(0.2126, 0.7152, 0.0722));
-  albedo = mix(albedo, mix(vec3(anvilLum), albedo * vec3(0.90, 0.93, 1.02), 0.50), anvil * 0.35);
-
-  outShade.albedo = clamp(albedo, 0.0, 1.45);
+  outShade.albedo = clamp(albedo, 0.0, 1.55);
   return outShade;
 }

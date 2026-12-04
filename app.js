@@ -21794,7 +21794,7 @@ function drawSkewWindBarb(ctx, stemX, y, uMs, vMs)
   gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
 
   // load shaders
-  const SHADER_ASSET_VERSION = 99; // bump to bust CDN/browser cache after shader edits
+  const SHADER_ASSET_VERSION = 100; // bump to bust CDN/browser cache after shader edits
 
   var commonSource = await loadSourceFile('shaders/common.glsl');
   var commonDisplaySource = await loadSourceFile('shaders/commonDisplay.glsl');
@@ -23219,8 +23219,8 @@ function drawSkewWindBarb(ctx, stemX, y, uMs, vMs)
       cloudDensityScale : 1.0,
       cloudOpacityMult : 1.0,
       rainOpacityMult : 1.35,
-      cloudSoftness : 1.0,
-      cloudVisualSoften : 1.0,
+      cloudSoftness : 1.35,
+      cloudVisualSoften : 1.6,
       shaftSpecular : 0.1,
       skyReflectAmount : 0.05,
       refractDistort : 0.0,
@@ -23288,7 +23288,7 @@ function drawSkewWindBarb(ctx, stemX, y, uMs, vMs)
     u1('cloudOpacityMult', cr.cloudOpacityMult);
     u1('rainOpacityMult', cr.rainOpacityMult);
     u1('cloudSoftness', cr.cloudSoftness);
-    u1('cloudVisualSoften', cr.cloudVisualSoften != null ? cr.cloudVisualSoften : 1.0);
+    u1('cloudVisualSoften', cr.cloudVisualSoften != null ? cr.cloudVisualSoften : 1.6);
     u1('shaftSpecular', cr.shaftSpecular);
     u1('skyReflectAmount', cr.skyReflectAmount);
     u1('refractDistort', cr.refractDistort);

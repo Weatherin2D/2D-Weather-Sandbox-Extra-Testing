@@ -966,74 +966,52 @@ vec4 computeCloudSmokeColor(float cloudwater, float precip, float dustAmt, float
 
   float lit = pow(clamp(localLightIntensity, 0.0, 1.5), mix(1.0, 0.65, cloudLightResponse)) * mix(0.55, 1.35, cloudLightResponse);
 
-  // Soft particle cloud body (MeteoLab-style) — display-only, never writes sim data.
+  // Soft particle / photographic cloud body — display-only, never writes sim data.
   CloudParticleShading partShade = shadeParticleCloud(
     cloudwater, precip, lit, dayMask, sampleUV, fragCoord, densScale, soft,
     cloudBrightTint, cloudDarkTint);
 
   float densBright = 1.0 / (max(cloudwater, partShade.visualWeight * 0.05) * 0.005 + 1.0);
   vec3 precipTint = mix(snowShaftTint, rainShaftTint, clamp(rainSnowFactor, 0.0, 1.0));
-  // Precip curtains (tuned thinner).
-  float precipWeight = clamp(precip * 2.8 * densScale, 0.0, 14.0);
+  // Soft precip curtain (wide-blurred) — avoids blocky rain columns.
+  float precipVis = max(partShade.precipSoft, precip);
+  float precipWeight = clamp(precipVis * 2.2 * densScale, 0.0, 12.0);
   float cloudWeight = partShade.visualWeight;
   float totalDensity = cloudWeight + precipWeight;
   float cloudOpacity = partShade.opacity;
-  cloudOpacity = max(cloudOpacity, clamp(1.0 - (1.0 / (1.0 + precipWeight)), 0.0, 1.0));
+  // Soft shaft alpha — feathered curtain, not hard precip cells.
+  float shaftOpacity = clamp(1.0 - (1.0 / (1.0 + precipWeight * 0.85)), 0.0, 1.0);
+  shaftOpacity = pow(shaftOpacity, 1.0 / max(soft * 1.15, 0.25));
+  cloudOpacity = max(cloudOpacity, shaftOpacity);
   cloudOpacity *= mix(cloudOpacityMult, rainOpacityMult, clamp(precipWeight / max(totalDensity, 1e-4), 0.0, 1.0));
   cloudOpacity = clamp(cloudOpacity, 0.0, 1.0);
 
-  // Optional soften still nudges particle edges when enabled.
-  if (cloudVisualSoften > 0.01 && cloudOpacity > 0.02 && visualQuality >= 0.55) {
-    float softenAmt = clamp(cloudVisualSoften, 0.0, 2.0);
-    float edge = smoothstep(0.04, 0.32, cloudOpacity) * (1.0 - smoothstep(0.55, 0.95, cloudOpacity));
-    if (edge > 0.01) {
-      float detailAmp = 0.08 * softenAmt * edge * mix(0.7, 1.2, partShade.billow);
-      cloudOpacity = clamp(cloudOpacity * mix(1.0 - detailAmp, 1.0 + detailAmp, partShade.particleCover), 0.0, 1.0);
-    }
-  }
-
-  float thickCloudMask = smoothstep(0.28, 0.82, cloudOpacity);
-  // Density must be high before darkness kicks in — unlit alone must not blacken the whole cloud.
+  float thickCloudMask = smoothstep(0.22, 0.80, cloudOpacity);
   float densDark = clamp(1.0 - densBright, 0.0, 1.0);
-  densDark = smoothstep(0.35, 0.92, densDark); // only denser cloudwater counts
+  densDark = smoothstep(0.30, 0.90, densDark);
   float unlit = 1.0 - smoothstep(0.06, 0.70, lit);
   float denseShadow = densDark * thickCloudMask * mix(0.25, 1.0, unlit);
-  float darkAmt = pow(clamp(denseShadow, 0.0, 1.0), 1.15);
+  float darkAmt = pow(clamp(denseShadow, 0.0, 1.0), 1.10);
 
-  // Start from particle albedo, then apply the existing blue-tint ramp for storm depth.
+  // Prefer particle/photo albedo; light blue storm ramp only in deep shade.
   vec3 cloudCol = partShade.albedo;
-  float cloudLum = mix(1.0, 0.0, smoothstep(0.0, 1.0, darkAmt));
-  cloudLum = mix(cloudLum, cloudLum * densBright, 0.25); // thin wisps stay brighter
-  vec3 greyRamp = cloudBrightTint * cloudLum;
-  vec3 blueRamp = navyChroma * cloudLum; // same brightness, blue cast throughout
-  // Stronger blue in shadows, still present on lit/mid tones
-  float blueAmt = mix(0.22, 0.82, darkAmt) * mix(0.35, 1.0, thickCloudMask);
-  vec3 tintedRamp = mix(greyRamp, blueRamp, blueAmt);
-  float bodyForce = smoothstep(0.40, 0.88, densDark) * thickCloudMask;
-  vec3 greyWisp = cloudBrightTint * mix(densBright, 0.55 + densBright * 0.45, unlit * 0.35);
-  // Wisps also get a light cool cast
-  greyWisp = mix(greyWisp, greyWisp * navyChroma, 0.18);
-  vec3 legacyCol = mix(greyWisp, tintedRamp, bodyForce);
-  // Blend particle look with the established blue storm ramp.
-  cloudCol = mix(cloudCol, legacyCol, mix(0.35, 0.62, bodyForce));
-  cloudCol = mix(cloudCol, cloudCol * navyChroma, blueAmt * 0.28);
+  float blueAmt = mix(0.12, 0.55, darkAmt) * mix(0.25, 1.0, thickCloudMask);
+  cloudCol = mix(cloudCol, cloudCol * navyChroma, blueAmt * 0.35);
 
-  // Precip shafts — same full-range blue tint, brighter than cloud body
+  // Soft rain curtain — pale blue-gray veil (photo microburst look).
   float shaftAmt = clamp(precipWeight / max(totalDensity, 1e-4), 0.0, 1.0);
-  float shaftDark = clamp(denseShadow * mix(0.55, 1.0, shaftAmt), 0.0, 1.0);
-  shaftDark = pow(shaftDark, 1.12);
-  float shaftLum = mix(0.92, 0.12, smoothstep(0.0, 1.0, shaftDark)); // brighter floor than clouds
-  vec3 shaftGrey = mix(precipTint, vec3(shaftLum), 0.65);
-  vec3 shaftBlue = navyChroma * shaftLum;
-  float shaftBlueAmt = mix(0.28, 0.75, shaftDark);
-  vec3 shaftCol = mix(shaftGrey, shaftBlue, shaftBlueAmt);
-  shaftCol = mix(shaftCol, precipTint, clamp(lit, 0.0, 1.0) * 0.45 * (1.0 - shaftAmt));
-  shaftCol += precipTint * shaftBacklight * lit * shaftAmt * 0.28;
-  float spec = pow(clamp(lit, 0.0, 1.0), 4.0) * shaftSpecular * shaftAmt;
+  // Feather shaft edges with particle cover so columns aren't cell-aligned.
+  shaftAmt *= mix(0.75, 1.0, clamp(partShade.particleCover, 0.0, 1.0));
+  float shaftDark = clamp(denseShadow * mix(0.40, 0.90, shaftAmt), 0.0, 1.0);
+  float shaftLum = mix(0.88, 0.22, smoothstep(0.0, 1.0, shaftDark));
+  vec3 shaftCol = mix(precipTint * 1.05, navyChroma * shaftLum, 0.45);
+  shaftCol = mix(shaftCol, vec3(shaftLum), 0.35);
+  shaftCol += precipTint * shaftBacklight * lit * shaftAmt * 0.22;
+  float spec = pow(clamp(lit, 0.0, 1.0), 4.0) * shaftSpecular * shaftAmt * 0.65;
   shaftCol += vec3(spec);
-  // Lift precip vs cloud so shafts read thicker/brighter overall
-  shaftCol = min(shaftCol * 1.45 + vec3(0.06), vec3(1.0));
-  cloudCol = mix(cloudCol, shaftCol, shaftAmt);
+  // Misty curtain — slightly lifted, never opaque blocks.
+  shaftCol = min(shaftCol * 1.20 + vec3(0.04), vec3(1.0));
+  cloudCol = mix(cloudCol, shaftCol, shaftAmt * 0.92);
 
   // Faint teal glow in shaded precip sheets (daytime) — full column above the horizon.
   // Cheap early reject; 4-tap precip blur only on candidate pixels (not every air frag).
