@@ -128,6 +128,7 @@ out vec4 fragmentColor;
 #include "common.glsl"
 
 #include "commonDisplay.glsl"
+#include "cloudParticles.glsl"
 #include "lightningV2.glsl"
 
 vec4 base, water;
@@ -963,32 +964,35 @@ vec4 computeCloudSmokeColor(float cloudwater, float precip, float dustAmt, float
   vec3 navyChroma = deepCloudNavySat / deepLum; // unit-luminance blue direction
   navyChroma = mix(vec3(1.0), navyChroma, 0.78); // keep readable blue without oversat
 
-  float densBright = 1.0 / (cloudwater * 0.005 + 1.0);
+  float lit = pow(clamp(localLightIntensity, 0.0, 1.5), mix(1.0, 0.65, cloudLightResponse)) * mix(0.55, 1.35, cloudLightResponse);
+
+  // Soft particle cloud body (MeteoLab-style) — display-only, never writes sim data.
+  CloudParticleShading partShade = shadeParticleCloud(
+    cloudwater, precip, lit, dayMask, sampleUV, fragCoord, densScale, soft,
+    cloudBrightTint, cloudDarkTint);
+
+  float densBright = 1.0 / (max(cloudwater, partShade.visualWeight * 0.05) * 0.005 + 1.0);
   vec3 precipTint = mix(snowShaftTint, rainShaftTint, clamp(rainSnowFactor, 0.0, 1.0));
   // Precip curtains (tuned thinner).
   float precipWeight = clamp(precip * 2.8 * densScale, 0.0, 14.0);
-  float cloudWeight = max(cloudwater * 13.6 * densScale, 0.0);
+  float cloudWeight = partShade.visualWeight;
   float totalDensity = cloudWeight + precipWeight;
-  float cloudOpacity = clamp(1.0 - (1.0 / (1. + totalDensity)), 0.0, 1.0);
-  cloudOpacity = pow(cloudOpacity, 1.0 / soft);
+  float cloudOpacity = partShade.opacity;
+  cloudOpacity = max(cloudOpacity, clamp(1.0 - (1.0 / (1.0 + precipWeight)), 0.0, 1.0));
   cloudOpacity *= mix(cloudOpacityMult, rainOpacityMult, clamp(precipWeight / max(totalDensity, 1e-4), 0.0, 1.0));
   cloudOpacity = clamp(cloudOpacity, 0.0, 1.0);
 
-  // Sub-cell noise detail so soft-upsampled low-res clouds don't look like blurry blocks.
-  // Single noise tap; skip on low quality / empty / soft off.
+  // Optional soften still nudges particle edges when enabled.
   if (cloudVisualSoften > 0.01 && cloudOpacity > 0.02 && visualQuality >= 0.55) {
     float softenAmt = clamp(cloudVisualSoften, 0.0, 2.0);
     float edge = smoothstep(0.04, 0.32, cloudOpacity) * (1.0 - smoothstep(0.55, 0.95, cloudOpacity));
     if (edge > 0.01) {
-      vec2 nUV = fragCoord * 0.07 + vec2(iterNum * 0.0011, iterNum * 0.0007);
-      float n = texture(noiseTex, nUV * 0.08).r;
-      float detailAmp = 0.10 * softenAmt * edge;
-      cloudOpacity = clamp(cloudOpacity * mix(1.0 - detailAmp, 1.0 + detailAmp, n), 0.0, 1.0);
+      float detailAmp = 0.08 * softenAmt * edge * mix(0.7, 1.2, partShade.billow);
+      cloudOpacity = clamp(cloudOpacity * mix(1.0 - detailAmp, 1.0 + detailAmp, partShade.particleCover), 0.0, 1.0);
     }
   }
 
   float thickCloudMask = smoothstep(0.28, 0.82, cloudOpacity);
-  float lit = pow(clamp(localLightIntensity, 0.0, 1.5), mix(1.0, 0.65, cloudLightResponse)) * mix(0.55, 1.35, cloudLightResponse);
   // Density must be high before darkness kicks in — unlit alone must not blacken the whole cloud.
   float densDark = clamp(1.0 - densBright, 0.0, 1.0);
   densDark = smoothstep(0.35, 0.92, densDark); // only denser cloudwater counts
@@ -996,19 +1000,23 @@ vec4 computeCloudSmokeColor(float cloudwater, float precip, float dustAmt, float
   float denseShadow = densDark * thickCloudMask * mix(0.25, 1.0, unlit);
   float darkAmt = pow(clamp(denseShadow, 0.0, 1.0), 1.15);
 
-  // Greyscale brightness ramp (white → black), then blue-tint at every level.
+  // Start from particle albedo, then apply the existing blue-tint ramp for storm depth.
+  vec3 cloudCol = partShade.albedo;
   float cloudLum = mix(1.0, 0.0, smoothstep(0.0, 1.0, darkAmt));
   cloudLum = mix(cloudLum, cloudLum * densBright, 0.25); // thin wisps stay brighter
   vec3 greyRamp = cloudBrightTint * cloudLum;
   vec3 blueRamp = navyChroma * cloudLum; // same brightness, blue cast throughout
   // Stronger blue in shadows, still present on lit/mid tones
   float blueAmt = mix(0.22, 0.82, darkAmt) * mix(0.35, 1.0, thickCloudMask);
-  vec3 cloudCol = mix(greyRamp, blueRamp, blueAmt);
+  vec3 tintedRamp = mix(greyRamp, blueRamp, blueAmt);
   float bodyForce = smoothstep(0.40, 0.88, densDark) * thickCloudMask;
   vec3 greyWisp = cloudBrightTint * mix(densBright, 0.55 + densBright * 0.45, unlit * 0.35);
   // Wisps also get a light cool cast
   greyWisp = mix(greyWisp, greyWisp * navyChroma, 0.18);
-  cloudCol = mix(greyWisp, cloudCol, bodyForce);
+  vec3 legacyCol = mix(greyWisp, tintedRamp, bodyForce);
+  // Blend particle look with the established blue storm ramp.
+  cloudCol = mix(cloudCol, legacyCol, mix(0.35, 0.62, bodyForce));
+  cloudCol = mix(cloudCol, cloudCol * navyChroma, blueAmt * 0.28);
 
   // Precip shafts — same full-range blue tint, brighter than cloud body
   float shaftAmt = clamp(precipWeight / max(totalDensity, 1e-4), 0.0, 1.0);

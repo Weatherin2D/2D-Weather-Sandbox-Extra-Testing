@@ -26,12 +26,12 @@ void main()
 
   gl_Position = vec4(outpos, 0.0, 1.0);
 
-  float size = 4.0;
+  // Soft particle sprites need a bit more screen size than hard pixels.
+  float size = 5.5;
+  if (mass[1] > 0. && density >= 1.0) // hail
+    size = 6.5;
 
-  // if(mass[1] > 0. && density == 1.0) // hail
-  //   size = 0.6;
-
-  gl_PointSize = view[2] * size / aspectRatios[0];
+  gl_PointSize = clamp(view[2] * size / aspectRatios[0], 2.0, 28.0);
 
   position_out = dropPosition;
   mass_out = mass;

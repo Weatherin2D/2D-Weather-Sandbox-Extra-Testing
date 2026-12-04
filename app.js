@@ -21794,12 +21794,13 @@ function drawSkewWindBarb(ctx, stemX, y, uMs, vMs)
   gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
 
   // load shaders
-  const SHADER_ASSET_VERSION = 98; // bump to bust CDN/browser cache after shader edits
+  const SHADER_ASSET_VERSION = 99; // bump to bust CDN/browser cache after shader edits
 
   var commonSource = await loadSourceFile('shaders/common.glsl');
   var commonDisplaySource = await loadSourceFile('shaders/commonDisplay.glsl');
   var lightningV2Source = await loadSourceFile('shaders/fragment/lightningV2.glsl');
   var dropletSizeSource = await loadSourceFile('shaders/dropletSize.glsl');
+  var cloudParticlesSource = await loadSourceFile('shaders/cloudParticles.glsl');
 
   const simVertexShader = await loadShader('simShader.vert');
   const dispVertexShader = await loadShader('dispShader.vert');
@@ -26226,6 +26227,8 @@ function drawSkewWindBarb(ctx, stemX, y, uMs, vMs)
               src = src.replace('#include "common.glsl"', commonSource);
             if (src.includes('#include "commonDisplay.glsl"') && typeof commonDisplaySource === 'string')
               src = src.replace('#include "commonDisplay.glsl"', commonDisplaySource);
+            if (src.includes('#include "cloudParticles.glsl"') && typeof cloudParticlesSource === 'string')
+              src = src.replace('#include "cloudParticles.glsl"', cloudParticlesSource);
             if (src.includes('#include "lightningV2.glsl"') && typeof lightningV2Source === 'string')
               src = src.replace('#include "lightningV2.glsl"', lightningV2Source);
             const shader = gl.createShader(gl.FRAGMENT_SHADER);
@@ -34629,6 +34632,10 @@ drawNukeOverlay();
 
     if (shaderSource.includes('#include "dropletSize.glsl"')) {
       shaderSource = shaderSource.replace('#include "dropletSize.glsl"', dropletSizeSource);
+    }
+
+    if (shaderSource.includes('#include "cloudParticles.glsl"')) {
+      shaderSource = shaderSource.replace('#include "cloudParticles.glsl"', cloudParticlesSource);
     }
 
     if (opts && opts.skipLightningV2) {

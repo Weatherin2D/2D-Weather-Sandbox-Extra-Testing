@@ -7,6 +7,7 @@ const root = path.join(__dirname, '..');
 const common = fs.readFileSync(path.join(root, 'shaders/common.glsl'), 'utf8');
 const commonDisplay = fs.readFileSync(path.join(root, 'shaders/commonDisplay.glsl'), 'utf8');
 const dropletSize = fs.readFileSync(path.join(root, 'shaders/dropletSize.glsl'), 'utf8');
+const cloudParticles = fs.readFileSync(path.join(root, 'shaders/cloudParticles.glsl'), 'utf8');
 const lightningV2 = fs.readFileSync(path.join(root, 'shaders/fragment/lightningV2.glsl'), 'utf8');
 
 const DEFAULT_SHADERS = [
@@ -31,6 +32,8 @@ function expandIncludes(src)
     src = src.replace('#include "commonDisplay.glsl"', commonDisplay);
   if (src.includes('#include "dropletSize.glsl"'))
     src = src.replace('#include "dropletSize.glsl"', dropletSize);
+  if (src.includes('#include "cloudParticles.glsl"'))
+    src = src.replace('#include "cloudParticles.glsl"', cloudParticles);
   if (src.includes('#include "lightningV2.glsl"'))
     src = src.replace('#include "lightningV2.glsl"', lightningV2);
   return src;
