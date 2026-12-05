@@ -36,7 +36,7 @@ float cloudSoftNoise(vec2 p)
 float cloudFluffyPuffAlpha(vec2 local, float seed)
 {
   float r2 = dot(local, local);
-  if (r2 > 1.55)
+  if (r2 > 1.75)
     return 0.0;
 
   vec2 h0 = cloudPartHash22(vec2(seed, seed * 2.17));
@@ -53,17 +53,17 @@ float cloudFluffyPuffAlpha(vec2 local, float seed)
   l2.y *= 0.88;
   l3.x *= 0.95;
 
-  float blob = exp(-dot(l0, l0) * 1.55) * 1.00
-             + exp(-dot(l1, l1) * 2.10) * 0.70
-             + exp(-dot(l2, l2) * 2.40) * 0.55
-             + exp(-dot(l3, l3) * 2.80) * 0.40;
+  float blob = exp(-dot(l0, l0) * 1.35) * 1.00
+             + exp(-dot(l1, l1) * 1.85) * 0.72
+             + exp(-dot(l2, l2) * 2.15) * 0.58
+             + exp(-dot(l3, l3) * 2.50) * 0.42;
 
   // Very soft interior billow (1 octave, low freq) — modulates density gently.
   float billow = cloudSoftNoise(local * 1.65 + seed * 3.7);
-  blob *= mix(0.82, 1.12, billow);
+  blob *= mix(0.86, 1.10, billow);
 
-  // Wide feather into sky — puffy smoke edge, not a hard cut.
-  float feather = smoothstep(1.55, 0.35, r2);
+  // Wider feather into sky — puffy cumulus edge, not a hard cut.
+  float feather = smoothstep(1.75, 0.22, r2);
   float alpha = blob * feather;
   // Soft knee so overlaps stay creamy white, not metallic.
   alpha = smoothstep(0.02, 0.85, alpha);
@@ -151,6 +151,7 @@ CloudParticleShading shadeParticleCloud(
   float cover = 0.0;
   float precipCover = 0.0;
   float lightBias = 0.0;
+  float rimAcc = 0.0;
 
   for (int oy = -1; oy <= 1; oy++) {
     for (int ox = -1; ox <= 1; ox++) {
@@ -192,7 +193,7 @@ CloudParticleShading shadeParticleCloud(
       lr.x *= mix(0.92, 1.08, fract(seed * 3.91));
       lr.y *= mix(0.90, 1.05, fract(seed * 7.13));
 
-      float radius = mix(1.35, 2.35, clamp(cDens * 0.20 + rj.y * 0.40, 0.0, 1.0));
+      float radius = mix(1.55, 2.70, clamp(cDens * 0.20 + rj.y * 0.40, 0.0, 1.0));
       vec2 local = lr / max(radius, 1e-3);
 
       float pAlpha = cloudFluffyPuffAlpha(local, seed) * cSpawn * ds
@@ -202,14 +203,18 @@ CloudParticleShading shadeParticleCloud(
 
       float oneMinus = 1.0 - cover;
       cover += pAlpha * oneMinus;
-      // Soft top-lighting bias for puffy volume read.
-      lightBias += pAlpha * clamp(0.58 - local.y * 0.65, 0.0, 1.0);
+      // +Y is up: bright tops, darker bases.
+      float topFace = clamp(0.38 + local.y * 0.80, 0.0, 1.0);
+      lightBias += pAlpha * topFace;
+      float rad = length(local);
+      float edge = smoothstep(0.42, 0.92, rad) * (1.0 - smoothstep(1.15, 1.55, rad));
+      rimAcc += pAlpha * edge * topFace;
 
       if (cPSpawn > 0.05) {
-        // Soft precip mist under puffs — wide and diffuse, not hard stripes.
-        vec2 streakLocal = vec2(local.x * 1.8, local.y * 0.45 + 0.15);
-        float streak = exp(-dot(streakLocal, streakLocal) * 1.6) * cPSpawn;
-        precipCover += streak * (1.0 - precipCover) * 0.45;
+        // Wide soft veil hanging under the puff — not a hard column.
+        vec2 streakLocal = vec2(local.x * 1.05, (local.y + 0.55) * 0.36);
+        float streak = exp(-dot(streakLocal, streakLocal) * 1.15) * cPSpawn;
+        precipCover += streak * (1.0 - precipCover) * 0.55;
       }
     }
   }
@@ -231,15 +236,18 @@ CloudParticleShading shadeParticleCloud(
 
   float litSmooth = smoothstep(0.02, 0.30, lit);
   float partLit = cover > 1e-4 ? clamp(lightBias / max(cover, 1e-4), 0.0, 1.0) : 0.5;
+  float rim = cover > 1e-4 ? clamp(rimAcc / max(cover, 1e-4), 0.0, 1.0) : 0.0;
   float thick = smoothstep(0.10, 0.65, particleCover);
 
-  // Soft volumetric shading — avoid harsh dark that reads metallic.
-  vec3 bright = brightTint * mix(0.94, 1.12, partLit * litSmooth * dayMask);
-  vec3 dark = mix(darkTint, vec3(0.42, 0.48, 0.58), 0.35);
-  float shadeAmt = (1.0 - partLit) * thick * mix(0.25, 0.70, cloudShadowStrength);
-  shadeAmt = max(shadeAmt, (1.0 - litSmooth) * thick * cloudShadowStrength * 0.55);
-  shadeAmt = max(shadeAmt, precipParticle * thick * 0.28);
+  // Soft volumetric shading — bright sunlit tops, creamy shaded bases, silver rim.
+  vec3 bright = brightTint * mix(0.90, 1.28, partLit * litSmooth * dayMask);
+  vec3 dark = mix(darkTint, vec3(0.38, 0.44, 0.55), 0.40);
+  float shadeAmt = (1.0 - partLit) * thick * mix(0.28, 0.78, cloudShadowStrength);
+  shadeAmt = max(shadeAmt, (1.0 - litSmooth) * thick * cloudShadowStrength * 0.60);
+  shadeAmt = max(shadeAmt, precipParticle * (1.0 - partLit) * 0.22);
 
-  outShade.albedo = clamp(mix(bright, bright * dark, shadeAmt), 0.0, 1.35);
+  vec3 albedo = mix(bright, bright * dark, shadeAmt);
+  albedo += brightTint * rim * litSmooth * dayMask * 0.42;
+  outShade.albedo = clamp(albedo, 0.0, 1.45);
   return outShade;
 }

@@ -155,6 +155,9 @@ float precipCoreHueAmt = 0.0;
 vec3 onLight; // extra light that lights up objects, just like sunlight and shadowlight
 // Lightning cloud/air fill — kept separate so sunset/sunrise chroma is preserved at compose time.
 vec3 lightningFillLight = vec3(0.);
+// Set by computeCloudSmokeColor so lightning follows visible puffs / veils, not sim cells.
+float gParticleCloudOpacity = 0.0;
+float gParticlePrecipCover = 0.0;
 // 50/50 precip glow near bolt: amount + parent bolt tint + precip-only flag
 float lightningShaftFlash = 0.0;
 vec3 lightningShaftFlashTint = vec3(0.92, 0.94, 1.0);
@@ -979,28 +982,40 @@ vec4 computeCloudSmokeColor(float cloudwater, float precip, float dustAmt, float
   float precipParticle = clamp(partShade.precipSoft, 0.0, 1.0);
   float cloudParticle = clamp(partShade.particleCover, 0.0, 1.0);
 
-  // Opacity = particles only (plus dust/smoke later). No filled cloud body.
-  float cloudOpacity = clamp(partShade.opacity, 0.0, 1.0);
-  cloudOpacity *= mix(cloudOpacityMult, rainOpacityMult,
-    clamp(precipParticle / max(cloudParticle + precipParticle, 1e-4), 0.0, 1.0));
-  cloudOpacity = clamp(cloudOpacity, 0.0, 1.0);
+  // Puff body and under-cloud veil are separate. The veil does not recolor the puff.
+  float softMul = mix(0.95, 0.65, clamp((soft - 0.5) / 1.5, 0.0, 1.0));
+  float puffOpacity = clamp(pow(cloudParticle, softMul) * cloudOpacityMult, 0.0, 1.0);
+  float underCloud = 1.0 - smoothstep(0.06, 0.42, cloudParticle);
+  float shaftVis = smoothstep(0.03, 0.40, precipParticle) * underCloud;
+  float shaftOpacity = clamp(shaftVis * 0.40 * rainOpacityMult, 0.0, 0.55);
+  gParticleCloudOpacity = puffOpacity;
+  gParticlePrecipCover = shaftVis;
 
-  float thickCloudMask = smoothstep(0.18, 0.75, cloudOpacity);
-  float unlit = 1.0 - smoothstep(0.06, 0.70, lit);
-  float darkAmt = pow(clamp(unlit * thickCloudMask, 0.0, 1.0), 1.10);
+  float cloudOpacity = clamp(puffOpacity + shaftOpacity * (1.0 - puffOpacity), 0.0, 1.0);
 
-  vec3 cloudCol = partShade.albedo;
-  float blueAmt = mix(0.08, 0.45, darkAmt) * mix(0.20, 1.0, thickCloudMask);
-  cloudCol = mix(cloudCol, cloudCol * navyChroma, blueAmt * 0.30);
+  float thickCloudMask = smoothstep(0.18, 0.75, puffOpacity);
+  float unlit = 1.0 - smoothstep(0.08, 0.72, lit);
+  float darkAmt = pow(clamp(unlit * thickCloudMask, 0.0, 1.0), 1.05);
 
-  // Precip streak particles tint (still particles — not a filled shaft).
-  float shaftAmt = clamp(precipParticle / max(cloudParticle + precipParticle, 1e-4), 0.0, 1.0);
-  shaftAmt *= smoothstep(0.02, 0.20, precipParticle);
-  vec3 shaftCol = mix(precipTint, navyChroma * 0.75, 0.35);
-  shaftCol += precipTint * shaftBacklight * lit * shaftAmt * 0.20;
-  float spec = pow(clamp(lit, 0.0, 1.0), 4.0) * shaftSpecular * shaftAmt * 0.55;
-  shaftCol += vec3(spec);
-  cloudCol = mix(cloudCol, shaftCol, shaftAmt * 0.85);
+  vec3 puffCol = partShade.albedo;
+  // Navy chroma only in thick shade so daylight tops stay white.
+  float shadeGate = smoothstep(0.20, 0.80, darkAmt);
+  puffCol = mix(puffCol, puffCol * navyChroma, shadeGate * 0.62);
+  float sunLift = smoothstep(0.22, 0.85, lit) * (1.0 - shadeGate) * smoothstep(0.04, 0.35, cloudParticle);
+  puffCol *= mix(1.0, 1.10, sunLift);
+  puffCol += vec3(0.05, 0.045, 0.03) * sunLift * clamp(dayMask, 0.0, 1.0);
+
+  // Soft blue-grey veil under the cloud, with sun backlight. Not a second cloud body.
+  vec3 shaftCol = mix(precipTint, navyChroma * 0.62, 0.28);
+  shaftCol *= mix(0.72, 1.12, clamp(lit, 0.0, 1.0));
+  shaftCol += precipTint * shaftBacklight * lit * 0.55;
+  shaftCol += vec3(pow(clamp(lit, 0.0, 1.0), 3.0) * shaftSpecular * 0.30);
+
+  vec3 cloudCol = (puffOpacity + shaftOpacity) > 1e-4
+    ? (puffCol * puffOpacity + shaftCol * shaftOpacity * (1.0 - puffOpacity)) / max(cloudOpacity, 1e-4)
+    : puffCol;
+
+  float shaftAmt = shaftVis;
 
   // Keep precipWeight for green-hue probe below (particle-based).
   float precipWeight = precipParticle * 4.0 * densScale;
@@ -1245,11 +1260,12 @@ void applyAirLightning(vec2 uv, float cloudwater, float precip, float cloudDensi
   float currentLightningIntensity = lightningIntensityOverTime(lightningTime, lightningPos, lightningData[INTENSITY]);
 
   // Cloud/precip-local fill only — never light empty air (that recolors the whole sky/sim).
+  // Prefer visible puff / veil opacity so the flash follows the particles, not the cell mask.
   {
-    float media = max(cloudDensity, 0.0) + max(precip, 0.0) * 12.0;
-    // Strong reject of clear air / thin haze so flash stays inside the storm body.
-    float mediaMask = clamp(1.0 - 1.0 / (1.0 + media * 0.35), 0.0, 1.0);
-    mediaMask *= mediaMask;
+    float puffMedia = clamp(max(gParticleCloudOpacity, gParticlePrecipCover * 0.85), 0.0, 1.0);
+    float cellMedia = max(cloudDensity, 0.0) + max(precip, 0.0) * 12.0;
+    float cellMask = clamp(1.0 - 1.0 / (1.0 + cellMedia * 0.35), 0.0, 1.0);
+    float mediaMask = max(puffMedia, cellMask * cellMask * 0.35);
     if (mediaMask > 0.01) {
       vec2 ldist = vec2((lightningPos.x - uv.x) * aspectRatios[0], lightningPos.y * 0.5 - uv.y);
       float ldistSq = dot(ldist, ldist);
@@ -1332,9 +1348,11 @@ void applyAirLightning(vec2 uv, float cloudwater, float precip, float cloudDensi
         float shaftFrac = precip / max(precip + cloudAmt * 0.35 + 1e-4, 1e-4);
         float freeAir = 1.0 - smoothstep(0.04, 0.30, cloudAmt);
         precipGate *= smoothstep(0.45, 0.78, shaftFrac) * freeAir;
+        // Also light the visible under-cloud veil.
+        precipGate = max(precipGate, gParticlePrecipCover * (1.0 - smoothstep(0.20, 0.55, gParticleCloudOpacity)));
       } else {
-        // Current soft glow (can fringe near bolt in mixed precip)
-        precipGate = smoothstep(0.001, 0.12, precip);
+        // Soft glow on sim precip and on the particle veil.
+        precipGate = smoothstep(0.001, 0.12, max(precip, gParticlePrecipCover));
       }
       float glowStr = clamp(
         max(lightningShaftGlow, 0.5)
@@ -2124,13 +2142,17 @@ void main()
     float flashLum = max(dot(lightningFillLight, vec3(0.2126, 0.7152, 0.0722)), 0.0);
     if (flashLum > 1e-6) {
       float baseLum = max(dot(finalLight, vec3(0.2126, 0.7152, 0.0722)), 0.015);
-      // Cap fill so existing lighting (incl. dust/cloud albedo under sun) keeps its colour.
-      flashLum = min(flashLum, baseLum * 0.45 + 0.03);
+      // Higher cap inside visible cloud so a strike pulses the puff; clear sky stays tight.
+      float cloudGate = smoothstep(0.04, 0.40, opacity);
+      float clearCap = baseLum * 0.40 + 0.025;
+      float cloudCap = baseLum * 0.95 + 0.14;
+      flashLum = min(flashLum, mix(clearCap, cloudCap, cloudGate));
       float sunLum = max(dot(sunTint, vec3(0.2126, 0.7152, 0.0722)), 0.05);
       vec3 sunChroma = sunTint / sunLum;
-      // Prefer neutral white over bolt palette — blue flash recolored brown dust globally.
+      // Neutral on clear/dust; a little white-blue only where cloud is actually drawn.
       float preserveSunChroma = (1.0 - deepNight) * 0.75;
       vec3 fillChroma = mix(vec3(1.0), sunChroma, preserveSunChroma);
+      fillChroma = mix(fillChroma, vec3(0.90, 0.94, 1.05), cloudGate * 0.55);
       finalLight += fillChroma * flashLum;
     }
   }
