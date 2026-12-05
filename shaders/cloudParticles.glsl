@@ -1,6 +1,6 @@
-// Display-only FLUFFY cloud particles — world-locked, wind-reactive.
-// Moisture is ALWAYS taken at each puff CENTER (never the fragment), so soft
-// edges extend past the sim cell mask. Far sky early-outs with a 4-tap ring.
+// Display-only PUFFY cloud particles — soft cumulus blobs, world-locked.
+// Moisture at each puff CENTER so edges overhang sim cells. Wind gently
+// drifts/rotates puffs — no harsh stretch/warp (that caused stripe artifacts).
 //
 // Requires: waterTex, texelSize, resolution, visualQuality, view, iterNum,
 //           cloudShadowStrength
@@ -17,12 +17,13 @@ float cloudPartHash11(vec2 p)
   return cloudPartHash22(p).x;
 }
 
-// Value-noise style hash field (no texture) for wispy detail.
-float cloudHashNoise(vec2 p)
+// Soft low-frequency value noise — keep frequencies low to avoid stripe/moire.
+float cloudSoftNoise(vec2 p)
 {
   vec2 i = floor(p);
   vec2 f = fract(p);
-  f = f * f * (3.0 - 2.0 * f);
+  // Quintic fade — smoother than cubic, fewer grid lines.
+  f = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
   float a = cloudPartHash11(i);
   float b = cloudPartHash11(i + vec2(1.0, 0.0));
   float c = cloudPartHash11(i + vec2(0.0, 1.0));
@@ -30,44 +31,42 @@ float cloudHashNoise(vec2 p)
   return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
-float cloudHashFbm(vec2 p)
-{
-  float n = cloudHashNoise(p);
-  n += cloudHashNoise(p * 2.13 + 3.1) * 0.50;
-  n += cloudHashNoise(p * 4.27 + 7.9) * 0.25;
-  return n * 0.57;
-}
-
-// Detailed fluffy puff: multi-lobe, wispy edges, wind stretch/rotation baked into local.
-float cloudFluffyPuffAlpha(vec2 local, float seed, float detail)
+// Soft cumulus puff: overlapping blobs + gentle billow, feathered edge.
+// No high-frequency multiply, no ridged noise (those read as stripes/metal).
+float cloudFluffyPuffAlpha(vec2 local, float seed)
 {
   float r2 = dot(local, local);
-  if (r2 > 1.45)
+  if (r2 > 1.55)
     return 0.0;
 
-  // Secondary cauliflower lobes (cheap, hash-placed).
-  vec2 h = cloudPartHash22(vec2(seed, seed * 2.17));
-  vec2 h2 = cloudPartHash22(vec2(seed * 1.3, seed * 4.1));
-  vec2 lobeB = local - (h - 0.5) * 0.55;
-  vec2 lobeC = local - (h2 - 0.5) * 0.70;
-  float env = exp(-dot(local, local) * 1.85)
-    + exp(-dot(lobeB, lobeB) * 2.6) * 0.62
-    + exp(-dot(lobeC, lobeC) * 3.1) * 0.38;
+  vec2 h0 = cloudPartHash22(vec2(seed, seed * 2.17));
+  vec2 h1 = cloudPartHash22(vec2(seed * 1.31, seed * 4.17));
+  vec2 h2 = cloudPartHash22(vec2(seed * 2.09, seed * 0.71));
 
-  // Interior billow / ridge detail — more when zoomed in (detail↑).
-  float n = cloudHashFbm(local * mix(2.4, 4.2, detail) + seed * 5.0);
-  float ridge = 1.0 - abs(n * 2.0 - 1.0);
-  float body = mix(n, ridge, 0.42);
+  // Main body + 3 soft satellite lobes (cauliflower cumulus).
+  vec2 l0 = local;
+  vec2 l1 = local - (h0 - 0.5) * 0.58;
+  vec2 l2 = local - (h1 - 0.5) * 0.72;
+  vec2 l3 = local - (h2 - 0.5) * 0.48;
+  // Tighter vertical squash on satellites = stacked fluff.
+  l1.y *= 0.92;
+  l2.y *= 0.88;
+  l3.x *= 0.95;
 
-  float a = atan(local.y, local.x);
-  float wobble = 0.82 + 0.18 * sin(a * (3.0 + h.x * 4.0) + seed * 5.0 + n * 2.5);
+  float blob = exp(-dot(l0, l0) * 1.55) * 1.00
+             + exp(-dot(l1, l1) * 2.10) * 0.70
+             + exp(-dot(l2, l2) * 2.40) * 0.55
+             + exp(-dot(l3, l3) * 2.80) * 0.40;
 
-  float alpha = env * wobble * mix(0.40, 1.20, body);
-  alpha *= smoothstep(1.45, 0.10, r2);
+  // Very soft interior billow (1 octave, low freq) — modulates density gently.
+  float billow = cloudSoftNoise(local * 1.65 + seed * 3.7);
+  blob *= mix(0.82, 1.12, billow);
 
-  // Wisp fringe — eroded silhouette.
-  float wisp = cloudHashNoise(local * mix(3.5, 6.0, detail) + seed * 9.0);
-  alpha *= mix(0.70, 1.18, wisp);
+  // Wide feather into sky — puffy smoke edge, not a hard cut.
+  float feather = smoothstep(1.55, 0.35, r2);
+  float alpha = blob * feather;
+  // Soft knee so overlaps stay creamy white, not metallic.
+  alpha = smoothstep(0.02, 0.85, alpha);
   return clamp(alpha, 0.0, 1.0);
 }
 
@@ -124,31 +123,27 @@ CloudParticleShading shadeParticleCloud(
   float q = clamp(visualQuality, 0.0, 1.0);
   float ds = max(densScale, 0.01);
   float zoomNorm = clamp(view[2] / max(resolution.x, 1.0), 0.0, 1.0);
-  // More detail when zoomed in (view[2] larger → zoomNorm larger).
-  float detail = clamp(smoothstep(0.001, 0.02, zoomNorm) * 0.65 + q * 0.35, 0.0, 1.0);
 
-  // World-space lattice (sim pixels). Smaller → more puffs, tracks camera with the sim.
-  float cellPx = mix(3.2, 1.7, clamp(q, 0.0, 1.0));
-  cellPx *= mix(1.15, 0.85, smoothstep(0.0015, 0.015, zoomNorm));
+  // Slightly larger cells → softer overlapping fluff (less grainy lattice).
+  float cellPx = mix(3.8, 2.2, clamp(q, 0.0, 1.0));
+  cellPx *= mix(1.12, 0.90, smoothstep(0.0015, 0.015, zoomNorm));
 
   float dens = max(cloudwater, 0.0);
   float prec = max(precip, 0.0);
 
-  // Far clear sky: cheap reject. Near-cloud empty sky continues so soft edges overhang.
   if (dens < 0.006 && prec < 0.01) {
     float ringD = 0.0;
     float ringP = 0.0;
-    cloudMoistureRing4(cloudUV, cellPx * 2.6, ringD, ringP);
+    cloudMoistureRing4(cloudUV, cellPx * 2.8, ringD, ringP);
     if (ringD < 0.006 && ringP < 0.01)
       return outShade;
   }
 
-  // Wind: advect puff centers + rotate/stretch so motion reads in the cloud field.
   float windMag = length(windVel);
   vec2 windDir = windMag > 1e-5 ? (windVel / windMag) : vec2(1.0, 0.0);
-  float windAmt = clamp(windMag * 8.0, 0.0, 1.0);
-  // Continuous world drift (fractional lattice units).
-  vec2 drift = windVel * iterNum * 0.045;
+  float windAmt = clamp(windMag * 6.0, 0.0, 1.0);
+  // Gentle drift only — keeps motion without shearing the texture into stripes.
+  vec2 drift = windVel * iterNum * 0.028;
 
   vec2 grid = (worldPos - drift * cellPx) / max(cellPx, 1e-3);
   vec2 baseCell = floor(grid);
@@ -164,16 +159,12 @@ CloudParticleShading shadeParticleCloud(
       vec2 rj2 = cloudPartHash22(cellId + vec2(3.1, 14.9));
       float seed = rj.x + rj.y * 0.73;
 
-      // Jittered center in lattice space, plus a little turbulent sway.
-      vec2 center = cellId + 0.5 + (rj - 0.5) * 1.55;
+      vec2 center = cellId + 0.5 + (rj - 0.5) * 1.40;
+      // Soft sway — small amplitude.
       center += vec2(
-        sin(iterNum * 0.011 + seed * 6.28) * mix(0.04, 0.14, windAmt),
-        cos(iterNum * 0.009 + seed * 4.17) * mix(0.03, 0.12, windAmt));
-      // Shear along wind so rising/sheared towers look alive.
-      center += windDir.yx * vec2(1.0, -1.0) * (rj2.x - 0.5) * 0.25 * windAmt;
+        sin(iterNum * 0.008 + seed * 6.28) * mix(0.02, 0.07, windAmt),
+        cos(iterNum * 0.007 + seed * 4.17) * mix(0.02, 0.06, windAmt));
 
-      // WORLD moisture at puff center — never the fragment. This is what lets
-      // soft falloff paint empty sky outside the pixelated sim mask.
       vec2 centerWorld = center * cellPx + drift * cellPx;
       vec2 centerUV = clamp(centerWorld * texelSize, vec2(0.001), vec2(0.999));
       vec4 moist = texture(waterTex, centerUV);
@@ -185,44 +176,40 @@ CloudParticleShading shadeParticleCloud(
         continue;
 
       float cull = cloudPartHash11(cellId + seed);
-      if (cull > mix(0.18, 0.94, max(cSpawn, cPSpawn * 0.55)))
+      if (cull > mix(0.16, 0.93, max(cSpawn, cPSpawn * 0.55)))
         continue;
 
       vec2 delta = grid - center;
 
-      // Per-puff rotation: unique heading + spin from wind and time.
+      // Mild unique rotation + slow wind spin. No stretch / parallelogram warp.
       float ang = seed * 6.2831853
-        + atan(windDir.y, windDir.x) * (0.35 + windAmt * 0.65)
-        + iterNum * mix(0.004, 0.018, windAmt) * (0.5 + rj2.y);
+        + windAmt * 0.35 * atan(windDir.y, windDir.x)
+        + iterNum * 0.0035 * (0.4 + rj2.y * windAmt);
       float ca = cos(ang);
       float sa = sin(ang);
       vec2 lr = vec2(ca * delta.x - sa * delta.y, sa * delta.x + ca * delta.y);
+      // Tiny aspect only (cumulus often slightly wider than tall).
+      lr.x *= mix(0.92, 1.08, fract(seed * 3.91));
+      lr.y *= mix(0.90, 1.05, fract(seed * 7.13));
 
-      // Warp / stretch with the flow (horizontal shear + vertical loft).
-      float stretch = mix(1.0, 1.45, windAmt * (0.4 + rj.x * 0.6));
-      lr.x *= stretch;
-      lr.y *= mix(0.88, 1.22, fract(seed * 7.13));
-      lr.y -= lr.x * windDir.y * 0.35 * windAmt; // parallelogram warp
-
-      float radius = mix(1.15, 2.15, clamp(cDens * 0.22 + rj.y * 0.38, 0.0, 1.0));
-      radius *= mix(1.12, 0.95, detail);
+      float radius = mix(1.35, 2.35, clamp(cDens * 0.20 + rj.y * 0.40, 0.0, 1.0));
       vec2 local = lr / max(radius, 1e-3);
 
-      float pAlpha = cloudFluffyPuffAlpha(local, seed, detail) * cSpawn * ds
-        * mix(0.65, 1.20, clamp(cDens * 0.16, 0.0, 1.0));
-      if (pAlpha < 0.012)
+      float pAlpha = cloudFluffyPuffAlpha(local, seed) * cSpawn * ds
+        * mix(0.70, 1.15, clamp(cDens * 0.15, 0.0, 1.0));
+      if (pAlpha < 0.01)
         continue;
 
       float oneMinus = 1.0 - cover;
       cover += pAlpha * oneMinus;
-      lightBias += pAlpha * clamp(0.55 - local.y, 0.0, 1.0);
+      // Soft top-lighting bias for puffy volume read.
+      lightBias += pAlpha * clamp(0.58 - local.y * 0.65, 0.0, 1.0);
 
-      if (cPSpawn > 0.04) {
-        // Streaks also rotate into the wind.
-        vec2 streakLocal = vec2(local.x * 2.6, local.y * 0.50);
-        streakLocal.x -= windDir.x * local.y * 0.4 * windAmt;
-        float streak = exp(-dot(streakLocal, streakLocal) * 2.3) * cPSpawn;
-        precipCover += streak * (1.0 - precipCover) * 0.62;
+      if (cPSpawn > 0.05) {
+        // Soft precip mist under puffs — wide and diffuse, not hard stripes.
+        vec2 streakLocal = vec2(local.x * 1.8, local.y * 0.45 + 0.15);
+        float streak = exp(-dot(streakLocal, streakLocal) * 1.6) * cPSpawn;
+        precipCover += streak * (1.0 - precipCover) * 0.45;
       }
     }
   }
@@ -233,24 +220,26 @@ CloudParticleShading shadeParticleCloud(
   outShade.precipSoft = precipParticle;
   outShade.billow = particleCover;
 
-  float softMul = mix(1.05, 0.72, clamp((soft - 0.5) / 1.5, 0.0, 1.0));
+  // Softer opacity curve → creamier, puffier builds.
+  float softMul = mix(0.95, 0.65, clamp((soft - 0.5) / 1.5, 0.0, 1.0));
   float opacity = pow(particleCover, softMul);
-  opacity = max(opacity, pow(precipParticle, softMul) * 0.65);
-  if (opacity < 0.02)
+  opacity = max(opacity, pow(precipParticle, softMul) * 0.50);
+  if (opacity < 0.015)
     opacity = 0.0;
   outShade.opacity = clamp(opacity, 0.0, 1.0);
   outShade.visualWeight = max(particleCover * 8.0 * ds, 0.0);
 
   float litSmooth = smoothstep(0.02, 0.30, lit);
   float partLit = cover > 1e-4 ? clamp(lightBias / max(cover, 1e-4), 0.0, 1.0) : 0.5;
-  float thick = smoothstep(0.12, 0.70, particleCover);
+  float thick = smoothstep(0.10, 0.65, particleCover);
 
-  vec3 bright = brightTint * mix(0.92, 1.18, partLit * litSmooth * dayMask);
-  vec3 dark = mix(darkTint, vec3(0.28, 0.34, 0.46), 0.50);
-  float shadeAmt = (1.0 - partLit) * thick * mix(0.40, 1.0, cloudShadowStrength);
-  shadeAmt = max(shadeAmt, (1.0 - litSmooth) * thick * cloudShadowStrength * 0.8);
-  shadeAmt = max(shadeAmt, precipParticle * thick * 0.4);
+  // Soft volumetric shading — avoid harsh dark that reads metallic.
+  vec3 bright = brightTint * mix(0.94, 1.12, partLit * litSmooth * dayMask);
+  vec3 dark = mix(darkTint, vec3(0.42, 0.48, 0.58), 0.35);
+  float shadeAmt = (1.0 - partLit) * thick * mix(0.25, 0.70, cloudShadowStrength);
+  shadeAmt = max(shadeAmt, (1.0 - litSmooth) * thick * cloudShadowStrength * 0.55);
+  shadeAmt = max(shadeAmt, precipParticle * thick * 0.28);
 
-  outShade.albedo = clamp(mix(bright, bright * dark, shadeAmt), 0.0, 1.50);
+  outShade.albedo = clamp(mix(bright, bright * dark, shadeAmt), 0.0, 1.35);
   return outShade;
 }
