@@ -1,6 +1,7 @@
 // Display-only PUFFY cloud particles — soft cumulus blobs, world-locked.
-// Moisture at each puff CENTER so edges overhang sim cells. Wind gently
-// drifts/rotates puffs — no harsh stretch/warp (that caused stripe artifacts).
+// Moisture at each puff CENTER so edges overhang sim cells. No rotation,
+// stretch, noise billow, or wind drift — those scrolled a warped texture
+// through the cloud. Motion comes from the sim moisture itself.
 //
 // Requires: waterTex, texelSize, resolution, visualQuality, view, iterNum,
 //           cloudShadowStrength
@@ -17,56 +18,30 @@ float cloudPartHash11(vec2 p)
   return cloudPartHash22(p).x;
 }
 
-// Soft low-frequency value noise — keep frequencies low to avoid stripe/moire.
-float cloudSoftNoise(vec2 p)
-{
-  vec2 i = floor(p);
-  vec2 f = fract(p);
-  // Quintic fade — smoother than cubic, fewer grid lines.
-  f = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
-  float a = cloudPartHash11(i);
-  float b = cloudPartHash11(i + vec2(1.0, 0.0));
-  float c = cloudPartHash11(i + vec2(0.0, 1.0));
-  float d = cloudPartHash11(i + vec2(1.0, 1.0));
-  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
-}
-
-// Soft cumulus puff: overlapping blobs + gentle billow, feathered edge.
-// No high-frequency multiply, no ridged noise (those read as stripes/metal).
+// Soft cumulus puff: overlapping round lobes, no noise warp.
 float cloudFluffyPuffAlpha(vec2 local, float seed)
 {
   float r2 = dot(local, local);
-  if (r2 > 1.75)
+  if (r2 > 1.65)
     return 0.0;
 
   vec2 h0 = cloudPartHash22(vec2(seed, seed * 2.17));
   vec2 h1 = cloudPartHash22(vec2(seed * 1.31, seed * 4.17));
   vec2 h2 = cloudPartHash22(vec2(seed * 2.09, seed * 0.71));
 
-  // Main body + 3 soft satellite lobes (cauliflower cumulus).
   vec2 l0 = local;
-  vec2 l1 = local - (h0 - 0.5) * 0.58;
-  vec2 l2 = local - (h1 - 0.5) * 0.72;
-  vec2 l3 = local - (h2 - 0.5) * 0.48;
-  // Tighter vertical squash on satellites = stacked fluff.
-  l1.y *= 0.92;
-  l2.y *= 0.88;
-  l3.x *= 0.95;
+  vec2 l1 = local - (h0 - 0.5) * 0.40;
+  vec2 l2 = local - (h1 - 0.5) * 0.48;
+  vec2 l3 = local - (h2 - 0.5) * 0.34;
 
-  float blob = exp(-dot(l0, l0) * 1.35) * 1.00
-             + exp(-dot(l1, l1) * 1.85) * 0.72
-             + exp(-dot(l2, l2) * 2.15) * 0.58
-             + exp(-dot(l3, l3) * 2.50) * 0.42;
+  float blob = exp(-dot(l0, l0) * 1.50) * 1.00
+             + exp(-dot(l1, l1) * 2.10) * 0.60
+             + exp(-dot(l2, l2) * 2.35) * 0.46
+             + exp(-dot(l3, l3) * 2.70) * 0.34;
 
-  // Very soft interior billow (1 octave, low freq) — modulates density gently.
-  float billow = cloudSoftNoise(local * 1.65 + seed * 3.7);
-  blob *= mix(0.86, 1.10, billow);
-
-  // Wider feather into sky — puffy cumulus edge, not a hard cut.
-  float feather = smoothstep(1.75, 0.22, r2);
+  float feather = smoothstep(1.65, 0.12, r2);
   float alpha = blob * feather;
-  // Soft knee so overlaps stay creamy white, not metallic.
-  alpha = smoothstep(0.02, 0.85, alpha);
+  alpha = smoothstep(0.0, 0.55, alpha);
   return clamp(alpha, 0.0, 1.0);
 }
 
@@ -124,9 +99,9 @@ CloudParticleShading shadeParticleCloud(
   float ds = max(densScale, 0.01);
   float zoomNorm = clamp(view[2] / max(resolution.x, 1.0), 0.0, 1.0);
 
-  // Slightly larger cells → softer overlapping fluff (less grainy lattice).
-  float cellPx = mix(3.8, 2.2, clamp(q, 0.0, 1.0));
-  cellPx *= mix(1.12, 0.90, smoothstep(0.0015, 0.015, zoomNorm));
+  // Larger cells → fewer, rounder puffs (less shredded overlap).
+  float cellPx = mix(5.2, 3.4, clamp(q, 0.0, 1.0));
+  cellPx *= mix(1.08, 0.94, smoothstep(0.0015, 0.015, zoomNorm));
 
   float dens = max(cloudwater, 0.0);
   float prec = max(precip, 0.0);
@@ -139,13 +114,7 @@ CloudParticleShading shadeParticleCloud(
       return outShade;
   }
 
-  float windMag = length(windVel);
-  vec2 windDir = windMag > 1e-5 ? (windVel / windMag) : vec2(1.0, 0.0);
-  float windAmt = clamp(windMag * 6.0, 0.0, 1.0);
-  // Gentle drift only — keeps motion without shearing the texture into stripes.
-  vec2 drift = windVel * iterNum * 0.028;
-
-  vec2 grid = (worldPos - drift * cellPx) / max(cellPx, 1e-3);
+  vec2 grid = worldPos / max(cellPx, 1e-3);
   vec2 baseCell = floor(grid);
 
   float cover = 0.0;
@@ -157,16 +126,10 @@ CloudParticleShading shadeParticleCloud(
     for (int ox = -1; ox <= 1; ox++) {
       vec2 cellId = baseCell + vec2(float(ox), float(oy));
       vec2 rj = cloudPartHash22(cellId + vec2(19.7, 7.3));
-      vec2 rj2 = cloudPartHash22(cellId + vec2(3.1, 14.9));
       float seed = rj.x + rj.y * 0.73;
 
-      vec2 center = cellId + 0.5 + (rj - 0.5) * 1.40;
-      // Soft sway — small amplitude.
-      center += vec2(
-        sin(iterNum * 0.008 + seed * 6.28) * mix(0.02, 0.07, windAmt),
-        cos(iterNum * 0.007 + seed * 4.17) * mix(0.02, 0.06, windAmt));
-
-      vec2 centerWorld = center * cellPx + drift * cellPx;
+      vec2 center = cellId + 0.5 + (rj - 0.5) * 1.05;
+      vec2 centerWorld = center * cellPx;
       vec2 centerUV = clamp(centerWorld * texelSize, vec2(0.001), vec2(0.999));
       vec4 moist = texture(waterTex, centerUV);
       float cDens = max(moist[CLOUD], 0.0);
@@ -181,20 +144,8 @@ CloudParticleShading shadeParticleCloud(
         continue;
 
       vec2 delta = grid - center;
-
-      // Mild unique rotation + slow wind spin. No stretch / parallelogram warp.
-      float ang = seed * 6.2831853
-        + windAmt * 0.35 * atan(windDir.y, windDir.x)
-        + iterNum * 0.0035 * (0.4 + rj2.y * windAmt);
-      float ca = cos(ang);
-      float sa = sin(ang);
-      vec2 lr = vec2(ca * delta.x - sa * delta.y, sa * delta.x + ca * delta.y);
-      // Tiny aspect only (cumulus often slightly wider than tall).
-      lr.x *= mix(0.92, 1.08, fract(seed * 3.91));
-      lr.y *= mix(0.90, 1.05, fract(seed * 7.13));
-
-      float radius = mix(1.55, 2.70, clamp(cDens * 0.20 + rj.y * 0.40, 0.0, 1.0));
-      vec2 local = lr / max(radius, 1e-3);
+      float radius = mix(1.35, 2.15, clamp(cDens * 0.20 + rj.y * 0.40, 0.0, 1.0));
+      vec2 local = delta / max(radius, 1e-3);
 
       float pAlpha = cloudFluffyPuffAlpha(local, seed) * cSpawn * ds
         * mix(0.70, 1.15, clamp(cDens * 0.15, 0.0, 1.0));
