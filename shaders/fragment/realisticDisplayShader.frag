@@ -973,7 +973,7 @@ vec4 computeCloudSmokeColor(float cloudwater, float precip, float dustAmt, float
   // Never density-fill sim cells (that was the pixelated blob).
   CloudParticleShading partShade = shadeParticleCloud(
     cloudwater, precip, lit, dayMask, sampleUV, fragCoord, densScale, soft,
-    cloudBrightTint, cloudDarkTint);
+    cloudBrightTint, cloudDarkTint, windVel);
 
   vec3 precipTint = mix(snowShaftTint, rainShaftTint, clamp(rainSnowFactor, 0.0, 1.0));
   float precipParticle = clamp(partShade.precipSoft, 0.0, 1.0);
