@@ -99,63 +99,69 @@ CloudParticleShading shadeParticleCloud(
     cloudSample(cloudUV + vec2(0.0, rad.y), dU, pU);
   }
 
-  // Body uses the cell. The edge reaches into neighbours so it feathers
-  // instead of stopping on the sim mask.
-  float neighD = max(max(dL, dR), max(dD, dU));
-  float body = max(dens, neighD * 0.72);
-  float neighP = max(max(pL, pR), max(pD, pU));
-  float bodyP = max(prec, neighP * 0.55);
+  // Average with the cross so the silhouette feathers over a few cells.
+  float blurD = (dens * 2.0 + dL + dR + dD + dU) / 6.0;
+  float body = max(dens, blurD);
+  float blurP = (prec * 2.0 + pL + pR + pD + pU) / 6.0;
+  float bodyP = max(prec, blurP);
 
-  float absorb = mix(18.0, 34.0, clamp((soft - 0.5) / 1.5, 0.0, 1.0));
+  float absorb = mix(16.0, 30.0, clamp((soft - 0.5) / 1.5, 0.0, 1.0));
   float alpha = 1.0 - exp(-body * absorb * ds);
-  alpha *= smoothstep(0.0012, 0.028, body);
+  alpha *= smoothstep(0.001, 0.035, body);
   alpha = clamp(alpha, 0.0, 1.0);
 
-  float precipA = 1.0 - exp(-bodyP * 16.0 * ds);
-  precipA *= smoothstep(0.004, 0.06, bodyP) * (1.0 - smoothstep(0.15, 0.55, alpha));
+  float precipA = 1.0 - exp(-bodyP * 14.0 * ds);
+  precipA *= smoothstep(0.004, 0.07, bodyP) * (1.0 - smoothstep(0.2, 0.6, alpha));
   precipA = clamp(precipA, 0.0, 1.0);
 
   if (alpha < 0.004 && precipA < 0.004)
     return outShade;
 
-  // Outward normal from the density gradient, tipped toward the camera in the core.
+  // Top of the mass (less cloud above) vs base (cloud stacked overhead).
+  float column = dens + dU + dD;
+  float topness = column > 1e-4 ? clamp((dens + dD * 0.35 - dU) / column, 0.0, 1.0) : 0.5;
+  float thickness = smoothstep(0.015, 0.20, body);
+
   vec2 grad = vec2(dL - dR, dD - dU);
-  float edge = smoothstep(0.004, 0.08, length(grad));
-  vec3 N = normalize(vec3(grad * mix(0.4, 3.2, edge), mix(1.15, 0.45, edge)));
+  float edgeAmt = smoothstep(0.003, 0.07, length(grad));
+  vec3 N = normalize(vec3(grad * mix(0.6, 3.4, edgeAmt), mix(1.2, 0.40, edgeAmt)));
 
   vec3 L = cloudSunDirection();
-  float sunI = smoothstep(0.04, 0.55, lit) * clamp(dayMask, 0.0, 1.0);
-  float wrap = clamp(dot(N, L) * 0.55 + 0.45, 0.0, 1.0);
-  float sky = clamp(0.45 + 0.55 * N.y, 0.0, 1.0);
+  float sunI = smoothstep(0.04, 0.50, lit) * clamp(dayMask, 0.0, 1.0);
+  float wrapL = clamp(dot(N, L) * 0.6 + 0.4, 0.0, 1.0);
 
-  // Two steps toward the sun. Thick cloud between here and the light goes grey.
-  float tau = 0.0;
-  if (body > 0.01) {
-    vec2 sunStep = normalize(L.xy + vec2(1e-4, 0.35)) * rad * 1.35;
+  // Shadow from cloud toward the sun, plus whatever is already stacked above.
+  float tau = dU * 4.0;
+  if (body > 0.008) {
+    vec2 sunStep = normalize(L.xy + vec2(1e-4, 0.55)) * rad * 1.6;
     float s1 = 0.0;
     float s2 = 0.0;
     float ign = 0.0;
     cloudSample(cloudUV + sunStep, s1, ign);
-    cloudSample(cloudUV + sunStep * 2.1, s2, ign);
-    tau = (s1 * 0.65 + s2 * 0.35) * mix(6.0, 16.0, clamp(cloudShadowStrength, 0.0, 1.0));
+    cloudSample(cloudUV + sunStep * 2.2, s2, ign);
+    tau += s1 * 0.7 + s2 * 0.45;
   }
+  tau *= mix(0.45, 1.15, clamp(cloudShadowStrength, 0.0, 1.0));
   float trans = exp(-tau);
 
-  float direct = wrap * trans * sunI;
-  float ambient = sky * mix(0.28, 0.55, sunI) + 0.12;
-  float lightAmt = clamp(direct * 0.85 + ambient, 0.0, 1.0);
+  // Lit crown, shadowed belly, dark core. Ambient stays low so the depth reads.
+  float crown = topness * trans;
+  float direct = wrapL * crown * sunI;
+  float ambient = mix(0.07, 0.20, sunI) * mix(0.55, 1.0, topness);
+  float lightAmt = clamp(direct + ambient, 0.0, 1.0);
 
   vec2 nxy = N.xy;
   float nlen = length(nxy);
-  float facing = nlen > 1e-3 ? clamp(dot(nxy / nlen, normalize(L.xy + vec2(1e-4, 0.2))), 0.0, 1.0) : 0.0;
-  float rim = pow(clamp(1.0 - N.z, 0.0, 1.0), 1.5) * facing * trans * sunI * edge;
+  float facing = nlen > 1e-3 ? clamp(dot(nxy / nlen, normalize(L.xy + vec2(1e-4, 0.45))), 0.0, 1.0) : 0.0;
+  float fringe = (1.0 - smoothstep(0.08, 0.45, alpha)) * alpha;
+  float rim = fringe * facing * trans * sunI;
 
-  vec3 topCol = brightTint * vec3(0.99, 0.99, 0.98);
-  vec3 baseCol = mix(vec3(0.46, 0.51, 0.58), darkTint, 0.14);
+  vec3 topCol = brightTint * vec3(1.0, 0.995, 0.98);
+  vec3 baseCol = mix(vec3(0.34, 0.39, 0.46), darkTint, 0.22);
   vec3 albedo = mix(baseCol, topCol, lightAmt);
-  albedo = mix(albedo, topCol, rim * 0.55);
-  // Deep core stays a little darker even on the lit side, like real optical depth.
-  albedo = mix(albedo, albedo * vec3(0.90, 0.92, 0.95), smoothstep(0.35, 0.85, alpha) * (1.0 - direct) * 0.35);
+  // Optical depth: thick interior is darker than the sunlit skin.
+  albedo = mix(albedo, baseCol * 0.78, thickness * (1.0 - crown) * 0.72);
+  albedo = mix(albedo, topCol, rim * 0.7);
 
   outShade.particleCover = alpha;
   outShade.precipSoft = precipA;
