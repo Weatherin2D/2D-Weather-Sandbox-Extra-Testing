@@ -27,15 +27,23 @@ float cloudPartHash11(vec2 p)
   return cloudPartHash22(p).x;
 }
 
-// Wide soft disk. The noisy outline is applied once per pixel, not per puff.
+// Wider than tall, with a soft upper lobe. No rotation or noise warp.
 float cloudFluffyPuffAlpha(vec2 local, float seed)
 {
-  float r2 = dot(local, local);
-  if (r2 > 1.85)
+  vec2 h0 = cloudPartHash22(vec2(seed, seed * 2.17));
+  vec2 h1 = cloudPartHash22(vec2(seed * 1.7, seed * 4.9));
+  vec2 p = vec2(local.x * 0.78, local.y * 1.05);
+  float r2 = dot(p, p);
+  if (r2 > 2.05)
     return 0.0;
-  float body = exp(-r2 * 0.95);
-  float feather = smoothstep(1.85, 0.08, r2);
-  return clamp(body * feather, 0.0, 1.0);
+
+  vec2 topL = p - vec2((h0.x - 0.5) * 0.46, 0.24);
+  vec2 sideL = p - vec2((h1.x - 0.5) * 0.72, (h1.y - 0.5) * 0.26);
+
+  float blob = exp(-dot(p, p) * 1.02)
+             + exp(-dot(topL, topL) * 1.65) * 0.75
+             + exp(-dot(sideL, sideL) * 2.05) * 0.46;
+  return clamp(blob * smoothstep(2.05, 0.10, r2), 0.0, 1.0);
 }
 
 void cloudMoistureRing4(vec2 uv, float reachPx, out float densMax, out float precMax)
@@ -121,7 +129,7 @@ CloudParticleShading shadeParticleCloud(
   if (dens < 0.006 && prec < 0.01) {
     float ringD = 0.0;
     float ringP = 0.0;
-    cloudMoistureRing4(cloudUV, cellPx * 2.0, ringD, ringP);
+    cloudMoistureRing4(cloudUV, cellPx * 2.3, ringD, ringP);
     if (ringD < 0.006 && ringP < 0.01)
       return outShade;
   }
@@ -154,7 +162,7 @@ CloudParticleShading shadeParticleCloud(
         continue;
 
       vec2 delta = grid - center;
-      float radius = mix(1.15, 1.45, clamp(cDens * 0.18 + rj.y * 0.35, 0.0, 1.0));
+      float radius = mix(1.05, 1.28, clamp(cDens * 0.18 + rj.y * 0.35, 0.0, 1.0));
       vec2 local = delta / radius;
       float pAlpha = cloudFluffyPuffAlpha(local, seed) * cSpawn * ds
         * mix(0.75, 1.10, clamp(cDens * 0.14, 0.0, 1.0));
@@ -185,9 +193,10 @@ CloudParticleShading shadeParticleCloud(
     float n = texture(noiseTex, nuv).r;
     float n2 = texture(noiseTex, nuv * 0.45 + vec2(2.3, 5.1)).r;
     brush = clamp(n * 0.65 + n2 * 0.35, 0.0, 1.0);
-    float edge = 1.0 - smoothstep(0.18, 0.72, particleCover);
-    float ragged = smoothstep(0.22, 0.62, brush);
-    particleCover *= mix(1.0, ragged, edge * 0.92);
+    // Cotton fringe: noise only softens the outline, the core stays solid.
+    float edge = 1.0 - smoothstep(0.10, 0.82, particleCover);
+    float ragged = mix(0.78, 1.0, smoothstep(0.30, 0.75, brush));
+    particleCover *= mix(1.0, ragged, edge * 0.50);
     particleCover = clamp(particleCover, 0.0, 1.0);
   }
 
@@ -214,19 +223,22 @@ CloudParticleShading shadeParticleCloud(
   float litSmooth = smoothstep(0.04, 0.55, lit);
   float sunI = litSmooth * clamp(dayMask, 0.0, 1.0);
   float top = cover > 1e-4 ? clamp(topAcc / max(cover, 1e-4), 0.0, 1.0) : 0.55;
-  // Brush only tints the shade a little, so the body stays smooth.
-  top = clamp(top + (brush - 0.5) * 0.08, 0.0, 1.0);
+  // Painted grey patches on the shaded side only.
+  float patch = smoothstep(0.38, 0.72, brush);
+  top = clamp(top - patch * (1.0 - top) * 0.18, 0.0, 1.0);
 
-  // Mockup: bright white tops, soft grey bases. Not a hard sphere normal.
-  vec3 topCol = brightTint * vec3(1.05, 1.04, 1.02);
-  vec3 baseCol = mix(vec3(0.62, 0.66, 0.72), darkTint, 0.16);
-  float lightAmt = mix(0.22, 1.0, top);
-  lightAmt = mix(lightAmt * 0.72, lightAmt, sunI);
+  vec3 topCol = brightTint * vec3(1.08, 1.06, 1.03);
+  vec3 baseCol = mix(vec3(0.58, 0.62, 0.68), darkTint, 0.12);
+  // Long gradient: bright cap, then a slow fall into grey.
+  float cap = smoothstep(0.42, 0.92, top) * sunI;
+  float lightAmt = smoothstep(0.02, 0.88, top);
+  lightAmt = mix(lightAmt * 0.70, lightAmt, sunI);
   vec3 albedo = mix(baseCol, topCol, lightAmt);
-  float thick = smoothstep(0.12, 0.6, particleCover);
-  float shadeAmt = (1.0 - top) * thick * mix(0.15, 0.45, clamp(cloudShadowStrength, 0.0, 1.0));
-  shadeAmt = max(shadeAmt, (1.0 - sunI) * thick * 0.35);
-  albedo = mix(albedo, albedo * baseCol, shadeAmt);
-  outShade.albedo = clamp(albedo, 0.0, 1.25);
+  albedo += topCol * cap * 0.16;
+  float thick = smoothstep(0.10, 0.55, particleCover);
+  float shadeAmt = (1.0 - top) * thick * mix(0.10, 0.32, clamp(cloudShadowStrength, 0.0, 1.0));
+  shadeAmt = max(shadeAmt, (1.0 - sunI) * thick * 0.28);
+  albedo = mix(albedo, albedo * vec3(0.90, 0.92, 0.96), shadeAmt);
+  outShade.albedo = clamp(albedo, 0.0, 1.28);
   return outShade;
 }

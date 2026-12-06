@@ -983,12 +983,11 @@ vec4 computeCloudSmokeColor(float cloudwater, float precip, float dustAmt, float
   float precipParticle = clamp(partShade.precipSoft, 0.0, 1.0);
   float cloudParticle = clamp(partShade.particleCover, 0.0, 1.0);
 
-  // Puff body and under-cloud veil are separate. The veil does not recolor the puff.
-  float softMul = mix(0.95, 0.65, clamp((soft - 0.5) / 1.5, 0.0, 1.0));
-  float puffOpacity = clamp(pow(cloudParticle, softMul) * cloudOpacityMult, 0.0, 1.0);
-  float underCloud = 1.0 - smoothstep(0.06, 0.42, cloudParticle);
-  float shaftVis = smoothstep(0.03, 0.40, precipParticle) * underCloud;
-  float shaftOpacity = clamp(shaftVis * 0.40 * rainOpacityMult, 0.0, 0.55);
+  // Keep the painted feather. A second pow() was eating the soft edge.
+  float puffOpacity = clamp(cloudParticle * cloudOpacityMult, 0.0, 1.0);
+  float underCloud = 1.0 - smoothstep(0.08, 0.50, cloudParticle);
+  float shaftVis = smoothstep(0.04, 0.45, precipParticle) * underCloud;
+  float shaftOpacity = clamp(shaftVis * 0.26 * rainOpacityMult, 0.0, 0.38);
   gParticleCloudOpacity = puffOpacity;
   gParticlePrecipCover = shaftVis;
 
@@ -1005,11 +1004,11 @@ vec4 computeCloudSmokeColor(float cloudwater, float precip, float dustAmt, float
   float sunLift = smoothstep(0.28, 0.90, lit) * (1.0 - shadeGate) * smoothstep(0.05, 0.40, cloudParticle);
   puffCol *= mix(1.0, 1.06, sunLift);
 
-  // Soft blue-grey veil under the cloud, with sun backlight. Not a second cloud body.
-  vec3 shaftCol = mix(precipTint, navyChroma * 0.62, 0.28);
-  shaftCol *= mix(0.72, 1.12, clamp(lit, 0.0, 1.0));
-  shaftCol += precipTint * shaftBacklight * lit * 0.55;
-  shaftCol += vec3(pow(clamp(lit, 0.0, 1.0), 3.0) * shaftSpecular * 0.30);
+  // Underside continues the grey cloud, then fades. Not a separate blue column.
+  vec3 shaftCol = mix(vec3(0.55, 0.59, 0.66), precipTint, 0.28);
+  shaftCol = mix(shaftCol, puffCol, 0.35);
+  shaftCol *= mix(0.82, 1.06, clamp(lit, 0.0, 1.0));
+  shaftCol += precipTint * shaftBacklight * lit * 0.22;
 
   vec3 cloudCol = (puffOpacity + shaftOpacity) > 1e-4
     ? (puffCol * puffOpacity + shaftCol * shaftOpacity * (1.0 - puffOpacity)) / max(cloudOpacity, 1e-4)
