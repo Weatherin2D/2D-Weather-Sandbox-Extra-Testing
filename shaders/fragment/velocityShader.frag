@@ -153,6 +153,12 @@ void main()
 
     base[VX] += wind * 0.000001;
 
+    // A field already pinned at the velocity cap will not unstick on its own.
+    // Bleed anything above 1.5 cells/iter back toward that speed.
+    float spd = length(base.xy);
+    if (spd > 1.5)
+      base.xy *= mix(1.0, 1.5 / spd, 0.2);
+
     // Weak Coriolis-like deflection (f-plane). Strength 0 disables.
     if (coriolisStrength > 1e-8 && wall[DISTANCE] != 0) {
       float vx = base[VX];
