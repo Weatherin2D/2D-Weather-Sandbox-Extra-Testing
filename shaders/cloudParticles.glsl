@@ -116,9 +116,16 @@ CloudParticleShading shadeParticleCloud(
   if (alpha < 0.004 && precipA < 0.004)
     return outShade;
 
-  float column = dens + dU + dD;
-  float topness = column > 1e-4 ? clamp((dens + dD * 0.35 - dU) / column, 0.0, 1.0) : 0.5;
-  float thickness = smoothstep(0.02, 0.22, max(dens, blurD * 0.5));
+  // A second sample higher up so "cloud above" falls off over several cells,
+  // not in one step at the top of the mass.
+  float dUFar = 0.0;
+  float pIgnore = 0.0;
+  cloudSample(cloudUV + vec2(0.0, rad.y * 2.6), dUFar, pIgnore);
+  float above = dU * 0.5 + dUFar * 0.5;
+  float column = dens + above + dD;
+  float topRaw = column > 1e-4 ? (dens + dD * 0.2 - above) / column : 0.0;
+  float topness = smoothstep(-0.25, 0.95, topRaw);
+  float thickness = smoothstep(0.02, 0.28, max(dens, blurD * 0.5));
 
   vec2 grad = vec2(dL - dR, dD - dU);
   float edgeAmt = smoothstep(0.003, 0.07, length(grad));
@@ -142,25 +149,25 @@ CloudParticleShading shadeParticleCloud(
   tau *= mix(0.5, 1.35, clamp(cloudShadowStrength, 0.0, 1.0));
   float trans = exp(-tau);
 
-  float crown = clamp(topness * trans * sunI, 0.0, 1.0);
-  float under = clamp((1.0 - topness) * thickness, 0.0, 1.0);
+  // Wide crown: brightens gradually toward the top instead of a hard cap.
+  float crown = smoothstep(0.08, 0.92, topness) * trans * sunI;
+  float under = smoothstep(0.15, 0.85, (1.0 - topness) * thickness);
 
   vec2 nxy = N.xy;
   float nlen = length(nxy);
   float facing = nlen > 1e-3 ? clamp(dot(nxy / nlen, normalize(L.xy + vec2(1e-4, 0.45))), 0.0, 1.0) : 0.0;
-  float fringe = (1.0 - smoothstep(0.06, 0.42, alpha)) * alpha;
+  float fringe = pow(clamp(1.0 - smoothstep(0.02, 0.75, alpha), 0.0, 1.0), 1.35) * alpha;
   float rim = fringe * facing * trans * sunI;
 
-  // Stay under 1. The display shader multiplies by sunlight afterward.
-  vec3 crownCol = clamp(brightTint * vec3(0.80, 0.79, 0.77), vec3(0.35), vec3(0.85));
+  vec3 crownCol = clamp(brightTint * vec3(0.78, 0.77, 0.75), vec3(0.35), vec3(0.82));
   vec3 coreCol = clamp(mix(vec3(0.40, 0.44, 0.50), darkTint, 0.18), vec3(0.32), vec3(0.62));
   vec3 underCol = vec3(0.42, 0.48, 0.58);
-  float skin = clamp(crown * wrapL + mix(0.08, 0.18, sunI) * topness, 0.0, 1.0);
-  vec3 albedo = mix(coreCol, crownCol, skin);
-  albedo = mix(albedo, coreCol * 0.82, thickness * (1.0 - crown) * 0.65);
-  albedo = mix(albedo, underCol, under * 0.55);
-  albedo = mix(albedo, crownCol, rim * 0.65);
-  albedo = clamp(albedo, vec3(0.35), vec3(0.85));
+  float skin = smoothstep(0.0, 0.85, crown * mix(0.55, 1.0, wrapL));
+  vec3 albedo = mix(coreCol, crownCol, skin * 0.72);
+  albedo = mix(albedo, coreCol * 0.86, thickness * (1.0 - skin) * 0.45);
+  albedo = mix(albedo, underCol, under * 0.40);
+  albedo = mix(albedo, crownCol, rim * 0.28);
+  albedo = clamp(albedo, vec3(0.35), vec3(0.82));
 
   outShade.particleCover = alpha;
   outShade.precipSoft = precipA;
