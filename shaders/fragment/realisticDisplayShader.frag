@@ -55,6 +55,7 @@ uniform float cellHeight; // in meters
 
 uniform float dryLapse;
 uniform float sunAngle;
+uniform float sunAzimuth;
 
 uniform float minShadowLight;
 uniform int autoMinShadowLight;
