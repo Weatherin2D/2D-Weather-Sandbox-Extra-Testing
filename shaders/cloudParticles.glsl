@@ -108,14 +108,14 @@ CloudParticleShading shadeParticleCloud(
   float q = clamp(visualQuality, 0.0, 1.0);
   float ds = max(densScale, 0.01);
 
-  // Small lattice: many smoke sprites, not one texture across the cloud.
-  float cellPx = mix(5.2, 3.6, q);
+  // Larger sprites. Radius in cell units stays inside the 3x3 neighborhood.
+  float cellPx = mix(9.0, 6.4, q);
 
   float dens = max(cloudwater, 0.0);
   float prec = max(precip, 0.0);
 
   // Sprite radius in sim pixels. Empty pixels inside this distance still draw.
-  float spriteReach = cellPx * 1.6;
+  float spriteReach = cellPx * 1.85;
   if (dens < 0.006 && prec < 0.01) {
     float ringD = 0.0;
     float ringP = 0.0;
@@ -141,27 +141,34 @@ CloudParticleShading shadeParticleCloud(
       vec4 moist = texture(waterTex, centerUV);
       float cDens = max(moist[CLOUD], 0.0);
       float cPrec = max(moist[PRECIPITATION], 0.0);
-      // Saturate quickly so a real cloud body is opaque, not a stack of translucent bubbles.
-      float cSpawn = smoothstep(0.006, 0.06, cDens);
-      float cPSpawn = smoothstep(0.01, 0.16, cPrec);
-      if (cSpawn < 0.02 && cPSpawn < 0.02)
+      // Wide ramp so a sprite fades in as moisture arrives and fades out as it leaves.
+      float fade = smoothstep(0.0, 0.18, cDens);
+      float cPSpawn = smoothstep(0.0, 0.22, cPrec);
+      if (fade < 0.015 && cPSpawn < 0.015)
         continue;
 
-      // Only thin edges may skip a sprite. Solid cloud keeps every one.
-      float solid = smoothstep(0.045, 0.09, cDens);
+      float solid = smoothstep(0.08, 0.16, cDens);
       for (int pi = 0; pi < 2; pi++) {
         vec2 rj = pi == 0 ? rj0 : rj1;
         float seed = rj.x + rj.y * 0.73 + float(pi) * 0.17;
-        float cull = cloudPartHash11(cellId + seed);
-        if (solid < 0.5 && cull > mix(0.72, 1.01, cSpawn))
+        // Thin edges fade a sprite out instead of deleting it at a hard threshold.
+        float keep = 1.0;
+        if (solid < 0.5) {
+          float gate = mix(0.55, 1.01, fade);
+          keep = 1.0 - smoothstep(gate - 0.28, gate, cloudPartHash11(cellId + seed));
+        }
+        float appear = fade * keep;
+        if (appear < 0.02 && cPSpawn < 0.02)
           continue;
 
         vec2 center = cellId + 0.5 + (rj - 0.5) * 0.70;
         vec2 delta = grid - center;
-        float radius = mix(1.18, 1.32, clamp(rj.y * 0.55 + solid * 0.45, 0.0, 1.0));
+        // Grow toward full size as the sprite fades in.
+        float radius = mix(1.25, 1.48, clamp(rj.y * 0.45 + solid * 0.55, 0.0, 1.0));
+        radius *= mix(0.62, 1.0, appear);
         vec2 local = delta / radius;
-        float pAlpha = cloudFluffyPuffAlpha(local, seed) * max(cSpawn, solid) * ds;
-        if (pAlpha < 0.01)
+        float pAlpha = cloudFluffyPuffAlpha(local, seed) * appear * ds;
+        if (pAlpha < 0.008)
           continue;
 
         cover += pAlpha * (1.0 - cover);
@@ -187,7 +194,7 @@ CloudParticleShading shadeParticleCloud(
   float softMul = mix(0.95, 0.75, clamp((soft - 0.5) / 1.5, 0.0, 1.0));
   float opacity = pow(max(particleCover, 0.0), softMul);
   opacity = max(opacity, pow(precipParticle, softMul) * 0.40);
-  if (opacity < 0.012)
+  if (opacity < 0.004)
     opacity = 0.0;
   outShade.opacity = clamp(opacity, 0.0, 1.0);
   outShade.visualWeight = max(particleCover * 8.0 * ds, 0.0);
