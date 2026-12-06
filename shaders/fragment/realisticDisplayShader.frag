@@ -985,9 +985,9 @@ vec4 computeCloudSmokeColor(float cloudwater, float precip, float dustAmt, float
 
   // Keep the painted feather. A second pow() was eating the soft edge.
   float puffOpacity = clamp(cloudParticle * cloudOpacityMult, 0.0, 1.0);
-  float underCloud = 1.0 - smoothstep(0.08, 0.50, cloudParticle);
-  float shaftVis = smoothstep(0.04, 0.45, precipParticle) * underCloud;
-  float shaftOpacity = clamp(shaftVis * 0.26 * rainOpacityMult, 0.0, 0.38);
+  float underCloud = 1.0 - smoothstep(0.05, 0.55, cloudParticle);
+  float shaftVis = smoothstep(0.02, 0.55, precipParticle) * underCloud;
+  float shaftOpacity = clamp(shaftVis * 0.16 * rainOpacityMult, 0.0, 0.22);
   gParticleCloudOpacity = puffOpacity;
   gParticlePrecipCover = shaftVis;
 
@@ -1001,14 +1001,9 @@ vec4 computeCloudSmokeColor(float cloudwater, float precip, float dustAmt, float
   // A hint of blue only in deep shade. Daylight clouds stay white-to-grey.
   float shadeGate = smoothstep(0.35, 0.90, darkAmt);
   puffCol = mix(puffCol, puffCol * navyChroma, shadeGate * 0.18);
-  float sunLift = smoothstep(0.28, 0.90, lit) * (1.0 - shadeGate) * smoothstep(0.05, 0.40, cloudParticle);
-  puffCol *= mix(1.0, 1.03, sunLift);
-
-  // Underside continues the grey cloud, then fades. Not a separate blue column.
-  vec3 shaftCol = mix(vec3(0.55, 0.59, 0.66), precipTint, 0.28);
-  shaftCol = mix(shaftCol, puffCol, 0.35);
-  shaftCol *= mix(0.82, 1.06, clamp(lit, 0.0, 1.0));
-  shaftCol += precipTint * shaftBacklight * lit * 0.22;
+  // Wide faint haze under the base. Not a second cloud and not a hard stripe.
+  vec3 shaftCol = mix(vec3(0.50, 0.54, 0.60), precipTint, 0.18);
+  shaftCol *= mix(0.88, 1.0, clamp(lit, 0.0, 1.0));
 
   vec3 cloudCol = (puffOpacity + shaftOpacity) > 1e-4
     ? (puffCol * puffOpacity + shaftCol * shaftOpacity * (1.0 - puffOpacity)) / max(cloudOpacity, 1e-4)
