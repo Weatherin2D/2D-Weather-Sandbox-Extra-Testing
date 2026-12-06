@@ -18,13 +18,24 @@ float cloudPartHash11(vec2 p)
   return cloudPartHash22(p).x;
 }
 
-// Symmetric soft disk. local is in units of the sprite radius (edge = 1).
+// Cloudlet: a fat core so neighbours overlap into a solid mass, plus small
+// billows that only add lumps. Nothing in here cuts a hole.
 float cloudFluffyPuffAlpha(vec2 local, float seed)
 {
-  float r2 = dot(local, local);
-  if (r2 > 1.0)
+  vec2 p = vec2(local.x * 0.92, local.y);
+  float r2 = dot(p, p);
+  if (r2 > 1.35)
     return 0.0;
-  return exp(-r2 * 2.15) * smoothstep(1.0, 0.12, r2);
+
+  vec2 h0 = cloudPartHash22(vec2(seed, seed * 2.17));
+  vec2 h1 = cloudPartHash22(vec2(seed * 1.9, seed * 4.4));
+  vec2 topL = p - vec2((h0.x - 0.5) * 0.42, 0.28);
+  vec2 sideL = p - vec2((h1.x - 0.5) * 0.50, (h1.y - 0.5) * 0.18);
+
+  float core = 1.0 - smoothstep(0.28, 1.22, r2);
+  float billow = exp(-dot(topL, topL) * 2.8) * 0.55
+               + exp(-dot(sideL, sideL) * 3.1) * 0.38;
+  return clamp(core + billow * smoothstep(1.35, 0.40, r2), 0.0, 1.0);
 }
 
 // 8 taps on a circle so a cloud just off this pixel is not missed
@@ -104,7 +115,7 @@ CloudParticleShading shadeParticleCloud(
   float prec = max(precip, 0.0);
 
   // Sprite radius in sim pixels. Empty pixels inside this distance still draw.
-  float spriteReach = cellPx * 1.45;
+  float spriteReach = cellPx * 1.6;
   if (dens < 0.006 && prec < 0.01) {
     float ringD = 0.0;
     float ringP = 0.0;
@@ -124,42 +135,45 @@ CloudParticleShading shadeParticleCloud(
   for (int oy = -1; oy <= 1; oy++) {
     for (int ox = -1; ox <= 1; ox++) {
       vec2 cellId = baseCell + vec2(float(ox), float(oy));
-      vec2 rj = cloudPartHash22(cellId + vec2(19.7, 7.3));
-      float seed = rj.x + rj.y * 0.73;
-
-      // Stable offset. It does not spin or follow the camera.
-      vec2 center = cellId + 0.5 + (rj - 0.5) * 0.80;
-      vec2 centerUV = clamp((center * cellPx) * texelSize, vec2(0.001), vec2(0.999));
+      vec2 rj0 = cloudPartHash22(cellId + vec2(19.7, 7.3));
+      vec2 rj1 = cloudPartHash22(cellId + vec2(4.2, 13.8));
+      vec2 centerUV = clamp(((cellId + 0.5) * cellPx) * texelSize, vec2(0.001), vec2(0.999));
       vec4 moist = texture(waterTex, centerUV);
       float cDens = max(moist[CLOUD], 0.0);
       float cPrec = max(moist[PRECIPITATION], 0.0);
-      float cSpawn = smoothstep(0.004, 0.20, cDens);
-      float cPSpawn = smoothstep(0.008, 0.22, cPrec);
+      // Saturate quickly so a real cloud body is opaque, not a stack of translucent bubbles.
+      float cSpawn = smoothstep(0.006, 0.06, cDens);
+      float cPSpawn = smoothstep(0.01, 0.16, cPrec);
       if (cSpawn < 0.02 && cPSpawn < 0.02)
         continue;
 
-      float cull = cloudPartHash11(cellId + seed);
-      if (cull > mix(0.40, 1.01, max(cSpawn, cPSpawn * 0.40)))
-        continue;
+      // Only thin edges may skip a sprite. Solid cloud keeps every one.
+      float solid = smoothstep(0.045, 0.09, cDens);
+      for (int pi = 0; pi < 2; pi++) {
+        vec2 rj = pi == 0 ? rj0 : rj1;
+        float seed = rj.x + rj.y * 0.73 + float(pi) * 0.17;
+        float cull = cloudPartHash11(cellId + seed);
+        if (solid < 0.5 && cull > mix(0.72, 1.01, cSpawn))
+          continue;
 
-      vec2 delta = grid - center;
-      // Stay under ~1.45 cells so the 3x3 loop still contains the sprite.
-      float radius = mix(1.05, 1.38, clamp(rj.y * 0.65 + cDens * 0.15, 0.0, 1.0));
-      vec2 local = delta / radius;
-      float pAlpha = cloudFluffyPuffAlpha(local, seed) * cSpawn * ds
-        * mix(0.80, 1.15, clamp(cDens * 0.16, 0.0, 1.0));
-      if (pAlpha < 0.01)
-        continue;
+        vec2 center = cellId + 0.5 + (rj - 0.5) * 0.70;
+        vec2 delta = grid - center;
+        float radius = mix(1.18, 1.32, clamp(rj.y * 0.55 + solid * 0.45, 0.0, 1.0));
+        vec2 local = delta / radius;
+        float pAlpha = cloudFluffyPuffAlpha(local, seed) * max(cSpawn, solid) * ds;
+        if (pAlpha < 0.01)
+          continue;
 
-      cover += pAlpha * (1.0 - cover);
-      float topFace = clamp(0.40 + local.y * 0.90, 0.0, 1.0);
-      topAcc += pAlpha * topFace;
-      topW += pAlpha;
+        cover += pAlpha * (1.0 - cover);
+        float topFace = clamp(0.35 + local.y * 1.05, 0.0, 1.0);
+        topAcc += pAlpha * topFace;
+        topW += pAlpha;
 
-      if (cPSpawn > 0.06) {
-        vec2 veilLocal = vec2(local.x * 0.9, (local.y + 0.75) * 0.55);
-        float veil = exp(-dot(veilLocal, veilLocal) * 1.4) * cPSpawn;
-        precipCover += veil * (1.0 - precipCover) * 0.45;
+        if (cPSpawn > 0.08 && pi == 0) {
+          vec2 veilLocal = vec2(local.x * 1.1, (local.y + 0.9) * 0.7);
+          float veil = exp(-dot(veilLocal, veilLocal) * 1.6) * cPSpawn;
+          precipCover += veil * (1.0 - precipCover) * 0.28;
+        }
       }
     }
   }
