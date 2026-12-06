@@ -5,9 +5,22 @@
 // Requires: waterTex, texelSize, resolution, visualQuality, view, sunAngle,
 //           sunAzimuth, cloudShadowStrength, CLOUD / PRECIPITATION.
 
-vec4 cloudTap(vec2 uv)
+// Air moisture only. Land reuses the CLOUD channel for sustained moisture and
+// the ocean reuses it for salinity, so a wall cell must not read as cloud.
+// X is wrapped (fract) so horizon-warp samples follow the repeating domain
+// instead of clamping onto one edge column and smearing it across the view.
+void cloudSample(vec2 uv, out float cloud, out float precip)
 {
-  return texture(waterTex, clamp(uv, vec2(0.001), vec2(0.999)));
+  cloud = 0.0;
+  precip = 0.0;
+  if (uv.y <= 0.0 || uv.y >= 1.0)
+    return;
+  vec2 u = vec2(fract(uv.x), clamp(uv.y, 0.001, 0.999));
+  if (texture(wallTex, u)[DISTANCE] == 0)
+    return;
+  vec4 t = texture(waterTex, u);
+  cloud = max(t[CLOUD], 0.0);
+  precip = max(t[PRECIPITATION], 0.0);
 }
 
 vec3 cloudSunDirection()
@@ -55,6 +68,12 @@ CloudParticleShading shadeParticleCloud(
 
   float dens = max(cloudwater, 0.0);
   float prec = max(precip, 0.0);
+  // Surface cells pack climate moisture / salinity in the CLOUD channel.
+  if (cloudUV.y <= 0.0 || cloudUV.y >= 1.0
+      || texture(wallTex, vec2(fract(cloudUV.x), clamp(cloudUV.y, 0.001, 0.999)))[DISTANCE] == 0) {
+    dens = 0.0;
+    prec = 0.0;
+  }
 
   float dL = 0.0;
   float dR = 0.0;
@@ -67,23 +86,17 @@ CloudParticleShading shadeParticleCloud(
 
   // Empty sky: one cheap cross. Skip the lighting taps when nothing is near.
   if (dens < 0.003 && prec < 0.006) {
-    vec4 tL = cloudTap(cloudUV - vec2(rad.x, 0.0));
-    vec4 tR = cloudTap(cloudUV + vec2(rad.x, 0.0));
-    vec4 tD = cloudTap(cloudUV - vec2(0.0, rad.y));
-    vec4 tU = cloudTap(cloudUV + vec2(0.0, rad.y));
-    dL = tL[CLOUD]; dR = tR[CLOUD]; dD = tD[CLOUD]; dU = tU[CLOUD];
-    pL = tL[PRECIPITATION]; pR = tR[PRECIPITATION];
-    pD = tD[PRECIPITATION]; pU = tU[PRECIPITATION];
+    cloudSample(cloudUV - vec2(rad.x, 0.0), dL, pL);
+    cloudSample(cloudUV + vec2(rad.x, 0.0), dR, pR);
+    cloudSample(cloudUV - vec2(0.0, rad.y), dD, pD);
+    cloudSample(cloudUV + vec2(0.0, rad.y), dU, pU);
     if (max(max(dL, dR), max(dD, dU)) < 0.003 && max(max(pL, pR), max(pD, pU)) < 0.006)
       return outShade;
   } else {
-    vec4 tL = cloudTap(cloudUV - vec2(rad.x, 0.0));
-    vec4 tR = cloudTap(cloudUV + vec2(rad.x, 0.0));
-    vec4 tD = cloudTap(cloudUV - vec2(0.0, rad.y));
-    vec4 tU = cloudTap(cloudUV + vec2(0.0, rad.y));
-    dL = tL[CLOUD]; dR = tR[CLOUD]; dD = tD[CLOUD]; dU = tU[CLOUD];
-    pL = tL[PRECIPITATION]; pR = tR[PRECIPITATION];
-    pD = tD[PRECIPITATION]; pU = tU[PRECIPITATION];
+    cloudSample(cloudUV - vec2(rad.x, 0.0), dL, pL);
+    cloudSample(cloudUV + vec2(rad.x, 0.0), dR, pR);
+    cloudSample(cloudUV - vec2(0.0, rad.y), dD, pD);
+    cloudSample(cloudUV + vec2(0.0, rad.y), dU, pU);
   }
 
   // Body uses the cell. The edge reaches into neighbours so it feathers
@@ -119,8 +132,11 @@ CloudParticleShading shadeParticleCloud(
   float tau = 0.0;
   if (body > 0.01) {
     vec2 sunStep = normalize(L.xy + vec2(1e-4, 0.35)) * rad * 1.35;
-    float s1 = cloudTap(cloudUV + sunStep)[CLOUD];
-    float s2 = cloudTap(cloudUV + sunStep * 2.1)[CLOUD];
+    float s1 = 0.0;
+    float s2 = 0.0;
+    float ign = 0.0;
+    cloudSample(cloudUV + sunStep, s1, ign);
+    cloudSample(cloudUV + sunStep * 2.1, s2, ign);
     tau = (s1 * 0.65 + s2 * 0.35) * mix(6.0, 16.0, clamp(cloudShadowStrength, 0.0, 1.0));
   }
   float trans = exp(-tau);
