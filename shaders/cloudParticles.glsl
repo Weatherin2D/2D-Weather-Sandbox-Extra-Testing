@@ -1,78 +1,20 @@
-// Smoke-style cloud particles. Many soft sprites spawn on cloudy cells.
-// Each sprite has its own round outline, so the edge is the sprite edge
-// and not a texture clipped by the sim cloud mask. Sprites do not rotate,
-// scroll, or share a basemap.
+// Volumetric cloud shading. The sim moisture is the volume: a smooth density
+// field with a lighting normal, sun self-shadow, and a silver edge. No
+// sprites, no basemap, no spinning texture.
 //
-// Requires: waterTex, texelSize, resolution, visualQuality, view,
-//           cloudShadowStrength, CLOUD / PRECIPITATION.
+// Requires: waterTex, texelSize, resolution, visualQuality, view, sunAngle,
+//           sunAzimuth, cloudShadowStrength, CLOUD / PRECIPITATION.
 
-vec2 cloudPartHash22(vec2 p)
+vec4 cloudTap(vec2 uv)
 {
-  vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
-  p3 += dot(p3, p3.yzx + 33.33);
-  return fract((p3.xx + p3.yz) * p3.zy);
+  return texture(waterTex, clamp(uv, vec2(0.001), vec2(0.999)));
 }
 
-float cloudPartHash11(vec2 p)
+vec3 cloudSunDirection()
 {
-  return cloudPartHash22(p).x;
-}
-
-// Cloudlet: a fat core so neighbours overlap into a solid mass, plus small
-// billows that only add lumps. Nothing in here cuts a hole.
-float cloudFluffyPuffAlpha(vec2 local, float seed)
-{
-  vec2 p = vec2(local.x * 0.92, local.y);
-  float r2 = dot(p, p);
-  if (r2 > 1.35)
-    return 0.0;
-
-  vec2 h0 = cloudPartHash22(vec2(seed, seed * 2.17));
-  vec2 h1 = cloudPartHash22(vec2(seed * 1.9, seed * 4.4));
-  vec2 topL = p - vec2((h0.x - 0.5) * 0.42, 0.28);
-  vec2 sideL = p - vec2((h1.x - 0.5) * 0.50, (h1.y - 0.5) * 0.18);
-
-  float core = 1.0 - smoothstep(0.28, 1.22, r2);
-  float billow = exp(-dot(topL, topL) * 2.8) * 0.55
-               + exp(-dot(sideL, sideL) * 3.1) * 0.38;
-  return clamp(core + billow * smoothstep(1.35, 0.40, r2), 0.0, 1.0);
-}
-
-// 8 taps on a circle so a cloud just off this pixel is not missed
-// (a wide cross was sampling past small clouds and hard-cutting the edge).
-void cloudMoistureHalo(vec2 uv, float reachPx, out float densMax, out float precMax)
-{
-  densMax = 0.0;
-  precMax = 0.0;
-  float reach = max(reachPx, 1.5);
-  vec2 ax = vec2(texelSize.x * reach, 0.0);
-  vec2 ay = vec2(0.0, texelSize.y * reach);
-  vec2 dg = texelSize * reach * 0.7071;
-  vec4 t;
-  t = texture(waterTex, clamp(uv + ax, vec2(0.001), vec2(0.999)));
-  densMax = max(densMax, t[CLOUD]);
-  precMax = max(precMax, t[PRECIPITATION]);
-  t = texture(waterTex, clamp(uv - ax, vec2(0.001), vec2(0.999)));
-  densMax = max(densMax, t[CLOUD]);
-  precMax = max(precMax, t[PRECIPITATION]);
-  t = texture(waterTex, clamp(uv + ay, vec2(0.001), vec2(0.999)));
-  densMax = max(densMax, t[CLOUD]);
-  precMax = max(precMax, t[PRECIPITATION]);
-  t = texture(waterTex, clamp(uv - ay, vec2(0.001), vec2(0.999)));
-  densMax = max(densMax, t[CLOUD]);
-  precMax = max(precMax, t[PRECIPITATION]);
-  t = texture(waterTex, clamp(uv + vec2(dg.x, dg.y), vec2(0.001), vec2(0.999)));
-  densMax = max(densMax, t[CLOUD]);
-  precMax = max(precMax, t[PRECIPITATION]);
-  t = texture(waterTex, clamp(uv + vec2(-dg.x, dg.y), vec2(0.001), vec2(0.999)));
-  densMax = max(densMax, t[CLOUD]);
-  precMax = max(precMax, t[PRECIPITATION]);
-  t = texture(waterTex, clamp(uv + vec2(dg.x, -dg.y), vec2(0.001), vec2(0.999)));
-  densMax = max(densMax, t[CLOUD]);
-  precMax = max(precMax, t[PRECIPITATION]);
-  t = texture(waterTex, clamp(uv + vec2(-dg.x, -dg.y), vec2(0.001), vec2(0.999)));
-  densMax = max(densMax, t[CLOUD]);
-  precMax = max(precMax, t[PRECIPITATION]);
+  float side = sin(sunAngle) * sin(sunAzimuth);
+  float up = max(cos(sunAngle), -0.2);
+  return normalize(vec3(side, up, 0.62));
 }
 
 struct CloudParticleShading {
@@ -105,113 +47,105 @@ CloudParticleShading shadeParticleCloud(
   outShade.albedo = brightTint;
   outShade.precipSoft = 0.0;
 
-  float q = clamp(visualQuality, 0.0, 1.0);
   float ds = max(densScale, 0.01);
-
-  // Larger sprites. Radius in cell units stays inside the 3x3 neighborhood.
-  float cellPx = mix(9.0, 6.4, q);
+  float zoom = clamp(view[2] / max(resolution.x, 1.0), 0.0, 1.0);
+  // Wider samples when zoomed in, so the edge stays soft instead of a cell step.
+  float radPx = mix(2.2, 4.0, smoothstep(0.0015, 0.02, zoom));
+  vec2 rad = texelSize * radPx;
 
   float dens = max(cloudwater, 0.0);
   float prec = max(precip, 0.0);
 
-  // Sprite radius in sim pixels. Empty pixels inside this distance still draw.
-  float spriteReach = cellPx * 1.85;
-  if (dens < 0.006 && prec < 0.01) {
-    float ringD = 0.0;
-    float ringP = 0.0;
-    cloudMoistureHalo(cloudUV, spriteReach, ringD, ringP);
-    if (ringD < 0.006 && ringP < 0.01)
+  float dL = 0.0;
+  float dR = 0.0;
+  float dD = 0.0;
+  float dU = 0.0;
+  float pL = 0.0;
+  float pR = 0.0;
+  float pD = 0.0;
+  float pU = 0.0;
+
+  // Empty sky: one cheap cross. Skip the lighting taps when nothing is near.
+  if (dens < 0.003 && prec < 0.006) {
+    vec4 tL = cloudTap(cloudUV - vec2(rad.x, 0.0));
+    vec4 tR = cloudTap(cloudUV + vec2(rad.x, 0.0));
+    vec4 tD = cloudTap(cloudUV - vec2(0.0, rad.y));
+    vec4 tU = cloudTap(cloudUV + vec2(0.0, rad.y));
+    dL = tL[CLOUD]; dR = tR[CLOUD]; dD = tD[CLOUD]; dU = tU[CLOUD];
+    pL = tL[PRECIPITATION]; pR = tR[PRECIPITATION];
+    pD = tD[PRECIPITATION]; pU = tU[PRECIPITATION];
+    if (max(max(dL, dR), max(dD, dU)) < 0.003 && max(max(pL, pR), max(pD, pU)) < 0.006)
       return outShade;
+  } else {
+    vec4 tL = cloudTap(cloudUV - vec2(rad.x, 0.0));
+    vec4 tR = cloudTap(cloudUV + vec2(rad.x, 0.0));
+    vec4 tD = cloudTap(cloudUV - vec2(0.0, rad.y));
+    vec4 tU = cloudTap(cloudUV + vec2(0.0, rad.y));
+    dL = tL[CLOUD]; dR = tR[CLOUD]; dD = tD[CLOUD]; dU = tU[CLOUD];
+    pL = tL[PRECIPITATION]; pR = tR[PRECIPITATION];
+    pD = tD[PRECIPITATION]; pU = tU[PRECIPITATION];
   }
 
-  vec2 grid = worldPos / max(cellPx, 1e-3);
-  vec2 baseCell = floor(grid);
+  // Body uses the cell. The edge reaches into neighbours so it feathers
+  // instead of stopping on the sim mask.
+  float neighD = max(max(dL, dR), max(dD, dU));
+  float body = max(dens, neighD * 0.72);
+  float neighP = max(max(pL, pR), max(pD, pU));
+  float bodyP = max(prec, neighP * 0.55);
 
-  float cover = 0.0;
-  float precipCover = 0.0;
-  float topAcc = 0.0;
-  float topW = 0.0;
+  float absorb = mix(18.0, 34.0, clamp((soft - 0.5) / 1.5, 0.0, 1.0));
+  float alpha = 1.0 - exp(-body * absorb * ds);
+  alpha *= smoothstep(0.0012, 0.028, body);
+  alpha = clamp(alpha, 0.0, 1.0);
 
-  for (int oy = -1; oy <= 1; oy++) {
-    for (int ox = -1; ox <= 1; ox++) {
-      vec2 cellId = baseCell + vec2(float(ox), float(oy));
-      vec2 rj0 = cloudPartHash22(cellId + vec2(19.7, 7.3));
-      vec2 rj1 = cloudPartHash22(cellId + vec2(4.2, 13.8));
-      vec2 centerUV = clamp(((cellId + 0.5) * cellPx) * texelSize, vec2(0.001), vec2(0.999));
-      vec4 moist = texture(waterTex, centerUV);
-      float cDens = max(moist[CLOUD], 0.0);
-      float cPrec = max(moist[PRECIPITATION], 0.0);
-      // Wide ramp so a sprite fades in as moisture arrives and fades out as it leaves.
-      float fade = smoothstep(0.0, 0.18, cDens);
-      float cPSpawn = smoothstep(0.0, 0.22, cPrec);
-      if (fade < 0.015 && cPSpawn < 0.015)
-        continue;
+  float precipA = 1.0 - exp(-bodyP * 16.0 * ds);
+  precipA *= smoothstep(0.004, 0.06, bodyP) * (1.0 - smoothstep(0.15, 0.55, alpha));
+  precipA = clamp(precipA, 0.0, 1.0);
 
-      float solid = smoothstep(0.08, 0.16, cDens);
-      for (int pi = 0; pi < 2; pi++) {
-        vec2 rj = pi == 0 ? rj0 : rj1;
-        float seed = rj.x + rj.y * 0.73 + float(pi) * 0.17;
-        // Thin edges fade a sprite out instead of deleting it at a hard threshold.
-        float keep = 1.0;
-        if (solid < 0.5) {
-          float gate = mix(0.55, 1.01, fade);
-          keep = 1.0 - smoothstep(gate - 0.28, gate, cloudPartHash11(cellId + seed));
-        }
-        float appear = fade * keep;
-        if (appear < 0.02 && cPSpawn < 0.02)
-          continue;
+  if (alpha < 0.004 && precipA < 0.004)
+    return outShade;
 
-        vec2 center = cellId + 0.5 + (rj - 0.5) * 0.70;
-        vec2 delta = grid - center;
-        // Grow toward full size as the sprite fades in.
-        float radius = mix(1.25, 1.48, clamp(rj.y * 0.45 + solid * 0.55, 0.0, 1.0));
-        radius *= mix(0.62, 1.0, appear);
-        vec2 local = delta / radius;
-        float pAlpha = cloudFluffyPuffAlpha(local, seed) * appear * ds;
-        if (pAlpha < 0.008)
-          continue;
+  // Outward normal from the density gradient, tipped toward the camera in the core.
+  vec2 grad = vec2(dL - dR, dD - dU);
+  float edge = smoothstep(0.004, 0.08, length(grad));
+  vec3 N = normalize(vec3(grad * mix(0.4, 3.2, edge), mix(1.15, 0.45, edge)));
 
-        cover += pAlpha * (1.0 - cover);
-        float topFace = clamp(0.35 + local.y * 1.05, 0.0, 1.0);
-        topAcc += pAlpha * topFace;
-        topW += pAlpha;
+  vec3 L = cloudSunDirection();
+  float sunI = smoothstep(0.04, 0.55, lit) * clamp(dayMask, 0.0, 1.0);
+  float wrap = clamp(dot(N, L) * 0.55 + 0.45, 0.0, 1.0);
+  float sky = clamp(0.45 + 0.55 * N.y, 0.0, 1.0);
 
-        if (cPSpawn > 0.08 && pi == 0) {
-          vec2 veilLocal = vec2(local.x * 1.1, (local.y + 0.9) * 0.7);
-          float veil = exp(-dot(veilLocal, veilLocal) * 1.6) * cPSpawn;
-          precipCover += veil * (1.0 - precipCover) * 0.28;
-        }
-      }
-    }
+  // Two steps toward the sun. Thick cloud between here and the light goes grey.
+  float tau = 0.0;
+  if (body > 0.01) {
+    vec2 sunStep = normalize(L.xy + vec2(1e-4, 0.35)) * rad * 1.35;
+    float s1 = cloudTap(cloudUV + sunStep)[CLOUD];
+    float s2 = cloudTap(cloudUV + sunStep * 2.1)[CLOUD];
+    tau = (s1 * 0.65 + s2 * 0.35) * mix(6.0, 16.0, clamp(cloudShadowStrength, 0.0, 1.0));
   }
+  float trans = exp(-tau);
 
-  float particleCover = clamp(cover, 0.0, 1.0);
-  float precipParticle = clamp(precipCover, 0.0, 1.0);
-  outShade.particleCover = particleCover;
-  outShade.precipSoft = precipParticle;
-  outShade.billow = particleCover;
+  float direct = wrap * trans * sunI;
+  float ambient = sky * mix(0.28, 0.55, sunI) + 0.12;
+  float lightAmt = clamp(direct * 0.85 + ambient, 0.0, 1.0);
 
-  float softMul = mix(0.95, 0.75, clamp((soft - 0.5) / 1.5, 0.0, 1.0));
-  float opacity = pow(max(particleCover, 0.0), softMul);
-  opacity = max(opacity, pow(precipParticle, softMul) * 0.40);
-  if (opacity < 0.004)
-    opacity = 0.0;
-  outShade.opacity = clamp(opacity, 0.0, 1.0);
-  outShade.visualWeight = max(particleCover * 8.0 * ds, 0.0);
+  vec2 nxy = N.xy;
+  float nlen = length(nxy);
+  float facing = nlen > 1e-3 ? clamp(dot(nxy / nlen, normalize(L.xy + vec2(1e-4, 0.2))), 0.0, 1.0) : 0.0;
+  float rim = pow(clamp(1.0 - N.z, 0.0, 1.0), 1.5) * facing * trans * sunI * edge;
 
-  float litSmooth = smoothstep(0.04, 0.55, lit);
-  float sunI = litSmooth * clamp(dayMask, 0.0, 1.0);
-  float top = topW > 1e-4 ? clamp(topAcc / topW, 0.0, 1.0) : 0.5;
-
-  vec3 topCol = brightTint * vec3(0.98, 0.98, 0.97);
-  vec3 baseCol = mix(vec3(0.52, 0.56, 0.62), darkTint, 0.10);
-  float lightAmt = smoothstep(0.08, 0.88, top);
-  lightAmt = mix(lightAmt * 0.64, lightAmt, sunI);
+  vec3 topCol = brightTint * vec3(0.99, 0.99, 0.98);
+  vec3 baseCol = mix(vec3(0.46, 0.51, 0.58), darkTint, 0.14);
   vec3 albedo = mix(baseCol, topCol, lightAmt);
-  float thick = smoothstep(0.12, 0.55, particleCover);
-  float shadeAmt = (1.0 - top) * thick * mix(0.10, 0.34, clamp(cloudShadowStrength, 0.0, 1.0));
-  shadeAmt = max(shadeAmt, (1.0 - sunI) * thick * 0.26);
-  albedo = mix(albedo, albedo * vec3(0.88, 0.90, 0.94), shadeAmt);
+  albedo = mix(albedo, topCol, rim * 0.55);
+  // Deep core stays a little darker even on the lit side, like real optical depth.
+  albedo = mix(albedo, albedo * vec3(0.90, 0.92, 0.95), smoothstep(0.35, 0.85, alpha) * (1.0 - direct) * 0.35);
+
+  outShade.particleCover = alpha;
+  outShade.precipSoft = precipA;
+  outShade.billow = alpha;
+  outShade.opacity = clamp(max(alpha, precipA * 0.55), 0.0, 1.0);
+  outShade.visualWeight = max(body * 10.0 * ds, 0.0);
   outShade.albedo = clamp(albedo, 0.0, 1.0);
   return outShade;
 }
