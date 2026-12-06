@@ -69,12 +69,17 @@ CloudParticleShading shadeParticleCloud(
 
   float dens = max(cloudwater, 0.0);
   float prec = max(precip, 0.0);
-  // Surface cells pack climate moisture / salinity in the CLOUD channel.
-  if (cloudUV.y <= 0.0 || cloudUV.y >= 1.0
-      || texture(wallTex, vec2(fract(cloudUV.x), clamp(cloudUV.y, 0.001, 0.999)))[DISTANCE] == 0) {
+  if (cloudUV.y <= 0.0 || cloudUV.y >= 1.0) {
     dens = 0.0;
     prec = 0.0;
   }
+  // Clear air does no extra fetches. Those taps on every sky pixel were
+  // resetting the GPU at high resolution. The caller's sample is already blended.
+  if (dens < 0.003 && prec < 0.006)
+    return outShade;
+  // Surface cells pack climate moisture / salinity in the CLOUD channel.
+  if (texture(wallTex, vec2(fract(cloudUV.x), clamp(cloudUV.y, 0.001, 0.999)))[DISTANCE] == 0)
+    return outShade;
 
   float dL = 0.0;
   float dR = 0.0;
@@ -85,20 +90,10 @@ CloudParticleShading shadeParticleCloud(
   float pD = 0.0;
   float pU = 0.0;
 
-  // Empty sky: one cheap cross. Skip the lighting taps when nothing is near.
-  if (dens < 0.003 && prec < 0.006) {
-    cloudSample(cloudUV - vec2(rad.x, 0.0), dL, pL);
-    cloudSample(cloudUV + vec2(rad.x, 0.0), dR, pR);
-    cloudSample(cloudUV - vec2(0.0, rad.y), dD, pD);
-    cloudSample(cloudUV + vec2(0.0, rad.y), dU, pU);
-    if (max(max(dL, dR), max(dD, dU)) < 0.003 && max(max(pL, pR), max(pD, pU)) < 0.006)
-      return outShade;
-  } else {
-    cloudSample(cloudUV - vec2(rad.x, 0.0), dL, pL);
-    cloudSample(cloudUV + vec2(rad.x, 0.0), dR, pR);
-    cloudSample(cloudUV - vec2(0.0, rad.y), dD, pD);
-    cloudSample(cloudUV + vec2(0.0, rad.y), dU, pU);
-  }
+  cloudSample(cloudUV - vec2(rad.x, 0.0), dL, pL);
+  cloudSample(cloudUV + vec2(rad.x, 0.0), dR, pR);
+  cloudSample(cloudUV - vec2(0.0, rad.y), dD, pD);
+  cloudSample(cloudUV + vec2(0.0, rad.y), dU, pU);
 
   // Blur is the silhouette. The center density keeps the core opaque.
   float blurD = (dens + dL + dR + dD + dU) / 5.0;
@@ -133,17 +128,8 @@ CloudParticleShading shadeParticleCloud(
   float sunI = smoothstep(0.04, 0.50, lit) * clamp(dayMask, 0.0, 1.0);
   float wrapL = clamp(dot(N, L) * 0.6 + 0.4, 0.0, 1.0);
 
-    // Two steps toward the sun. Five was enough to reset the GPU on wide grids.
-  float tau = dU * 2.0;
-  if (max(dens, blurD) > 0.012) {
-    vec2 sunStep = normalize(L.xy + vec2(1e-4, 0.55)) * rad * 1.8;
-    float s1 = 0.0;
-    float s2 = 0.0;
-    float ign = 0.0;
-    cloudSample(cloudUV + sunStep, s1, ign);
-    cloudSample(cloudUV + sunStep * 2.2, s2, ign);
-    tau += s1 * 0.85 + s2 * 0.45;
-  }
+    // Overhead sample only. Extra sun taps on every cloudy pixel were a GPU reset.
+  float tau = dU * 3.0;
   tau *= mix(0.5, 1.35, clamp(cloudShadowStrength, 0.0, 1.0));
   // The thin crown is the lit skin. The march was stepping through the
   // body and turning those pixels black.
