@@ -117,12 +117,9 @@ CloudParticleShading shadeParticleCloud(
   if (alpha < 0.004 && precipA < 0.004)
     return outShade;
 
-  // A second sample higher up so "cloud above" falls off over several cells,
-  // not in one step at the top of the mass.
-  float dUFar = 0.0;
-  float pIgnore = 0.0;
-  cloudSample(cloudUV + vec2(0.0, rad.y * 2.6), dUFar, pIgnore);
-  float above = dU * 0.5 + dUFar * 0.5;
+  // The upward cross sample is the overhead signal. An extra far tap was
+  // another full texture pair on every cloudy pixel.
+  float above = dU;
   // How much cloud sits overhead. A long ramp, so the lit top is a gradient.
   float overhead = smoothstep(0.0, 0.22, above);
   float topness = 1.0 - overhead;
@@ -136,16 +133,16 @@ CloudParticleShading shadeParticleCloud(
   float sunI = smoothstep(0.04, 0.50, lit) * clamp(dayMask, 0.0, 1.0);
   float wrapL = clamp(dot(N, L) * 0.6 + 0.4, 0.0, 1.0);
 
-  // Five steps toward the sun. Beer darkens anything with cloud in the way.
-  float tau = 0.0;
-  if (max(dens, blurD) > 0.006) {
-    vec2 sunStep = normalize(L.xy + vec2(1e-4, 0.55)) * rad * 1.25;
-    for (int i = 1; i <= 5; i++) {
-      float s = 0.0;
-      float ign = 0.0;
-      cloudSample(cloudUV + sunStep * float(i), s, ign);
-      tau += s * (1.15 - float(i) * 0.12);
-    }
+    // Two steps toward the sun. Five was enough to reset the GPU on wide grids.
+  float tau = dU * 2.0;
+  if (max(dens, blurD) > 0.012) {
+    vec2 sunStep = normalize(L.xy + vec2(1e-4, 0.55)) * rad * 1.8;
+    float s1 = 0.0;
+    float s2 = 0.0;
+    float ign = 0.0;
+    cloudSample(cloudUV + sunStep, s1, ign);
+    cloudSample(cloudUV + sunStep * 2.2, s2, ign);
+    tau += s1 * 0.85 + s2 * 0.45;
   }
   tau *= mix(0.5, 1.35, clamp(cloudShadowStrength, 0.0, 1.0));
   // The thin crown is the lit skin. The march was stepping through the
