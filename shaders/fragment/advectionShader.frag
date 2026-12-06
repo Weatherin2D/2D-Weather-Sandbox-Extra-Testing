@@ -136,7 +136,8 @@ void main()
 
     water.xyw = bilerpWall(waterTex, wallTex, fragCoord - velAtP).xyw; // centered (water.w = dust)
 
-    water[PRECIPITATION] = bilerpWall(waterTex, wallTex, fragCoord - velAtP + vec2(0, 0.05))[PRECIPITATION]; // precipitation visualization advected with flow, and downward
+    // Fluid precipitation: carried by the wind and falling through the column.
+    water[PRECIPITATION] = bilerpWall(waterTex, wallTex, fragCoord - velAtP + vec2(0.0, 0.28))[PRECIPITATION];
 
     smoke = bilerpWall(smokeTex, wallTex, fragCoord - velAtP).r; // combustion smoke, same advection as dust
 
@@ -166,6 +167,32 @@ void main()
     base[TEMPERATURE] += actualTempChange;
     realTemp += actualTempChange;
     water[CLOUD] = max(water[CLOUD] + condensation, 0.0);
+
+    // Cloud above the autoconversion threshold becomes grid precipitation.
+    // Warm clouds need a dense core; cold clouds convert more readily.
+    {
+      float pThresh = realTemp > CtoK(0.0) ? 0.55 : 0.04;
+      if (water[CLOUD] > pThresh && base[TEMPERATURE] < 500.0) {
+        float conv = min(water[CLOUD] * 0.045, water[CLOUD] - pThresh * 0.35);
+        conv = max(conv, 0.0);
+        water[CLOUD] -= conv;
+        water[TOTAL] -= conv;
+        water[PRECIPITATION] += conv;
+        if (realTemp < CtoK(0.0))
+          base[TEMPERATURE] += conv * evapHeat * 0.15;
+      }
+
+      float deficit = max(maxWater(realTemp) - water[TOTAL], 0.0);
+      float evapP = min(water[PRECIPITATION], deficit * 0.08);
+      water[PRECIPITATION] = max(water[PRECIPITATION] - evapP, 0.0);
+      water[TOTAL] += evapP;
+      base[TEMPERATURE] -= evapP * evapHeat;
+
+      // Rain out of the lowest air cell onto the surface. The surface reads this
+      // cell's precipitation; it must not pile up forever.
+      if (texture(wallTex, texCoordX0Ym)[DISTANCE] == 0)
+        water[PRECIPITATION] *= 0.7;
+    }
 
 
     // Radiative cooling and heating effects
