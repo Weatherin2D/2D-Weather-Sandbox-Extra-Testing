@@ -64,7 +64,7 @@ CloudParticleShading shadeParticleCloud(
   float zoomNorm = clamp(view[2] / max(resolution.x, 1.0), 0.0, 0.05);
   // Close views need several cells of feather or the cell step shows.
   // Far views stay tighter so a small cloud is not blurred away.
-  float radPx = mix(3.0, 7.0, smoothstep(0.002, 0.02, zoomNorm));
+  float radPx = mix(4.5, 9.0, smoothstep(0.002, 0.02, zoomNorm));
   vec2 rad = texelSize * radPx;
 
   float dens = max(cloudwater, 0.0);
@@ -160,13 +160,16 @@ CloudParticleShading shadeParticleCloud(
   float crown = smoothstep(0.15, 0.85, topness) * mix(0.55, 1.0, trans) * sunI;
   float under = smoothstep(0.2, 0.8, overhead * thickness);
 
-  vec3 crownCol = clamp(brightTint * vec3(0.72, 0.72, 0.70), vec3(0.40), vec3(0.78));
-  vec3 coreCol = clamp(mix(vec3(0.46, 0.50, 0.56), darkTint, 0.12), vec3(0.36), vec3(0.62));
-  vec3 underCol = vec3(0.40, 0.46, 0.54);
-  vec3 albedo = mix(coreCol, crownCol, crown * mix(0.65, 1.0, wrapL) * 0.55);
-  albedo = mix(albedo, coreCol * 0.9, thickness * (1.0 - crown) * smoothstep(0.35, 0.8, alpha) * 0.4);
-  albedo = mix(albedo, underCol, under * 0.35);
-  albedo = clamp(albedo, vec3(0.36), vec3(0.78));
+  // Warm sunlit white, blue-grey shadow. The mix stays gentle so it
+  // cannot form a white stripe along a cell boundary.
+  vec3 crownCol = clamp(brightTint * vec3(0.74, 0.72, 0.66), vec3(0.42), vec3(0.76));
+  vec3 coreCol = clamp(mix(vec3(0.50, 0.56, 0.66), darkTint, 0.08), vec3(0.40), vec3(0.68));
+  vec3 underCol = vec3(0.42, 0.50, 0.62);
+  float litMix = crown * mix(0.7, 1.0, wrapL) * 0.38;
+  vec3 albedo = mix(coreCol, crownCol, litMix);
+  albedo = mix(albedo, coreCol * 0.92, thickness * (1.0 - litMix) * smoothstep(0.4, 0.85, alpha) * 0.28);
+  albedo = mix(albedo, underCol, under * 0.3);
+  albedo = clamp(albedo, vec3(0.40), vec3(0.76));
 
   outShade.particleCover = alpha;
   outShade.precipSoft = precipA;

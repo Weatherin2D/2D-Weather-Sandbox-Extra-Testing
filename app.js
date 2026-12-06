@@ -21794,7 +21794,7 @@ function drawSkewWindBarb(ctx, stemX, y, uMs, vMs)
   gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
 
   // load shaders
-  const SHADER_ASSET_VERSION = 128; // bump to bust CDN/browser cache after shader edits
+  const SHADER_ASSET_VERSION = 129; // bump to bust CDN/browser cache after shader edits
 
   var commonSource = await loadSourceFile('shaders/common.glsl');
   var commonDisplaySource = await loadSourceFile('shaders/commonDisplay.glsl');
@@ -23233,9 +23233,9 @@ function drawSkewWindBarb(ctx, stemX, y, uMs, vMs)
   let cloudsRainSettings = (window.ShaderMenu && window.ShaderMenu.packs)
     ? window.ShaderMenu.packs.getCloudsRainDefaults()
     : {
-      cloudBrightTint : [ 1, 1, 1 ],
-      cloudDarkTint : [ 0.055, 0.072, 0.098 ],
-      rainShaftTint : [ 0.55, 0.62, 0.78 ],
+      cloudBrightTint : [ 0.96, 0.94, 0.90 ],
+      cloudDarkTint : [ 0.42, 0.50, 0.62 ],
+      rainShaftTint : [ 0.40, 0.52, 0.70 ],
       snowShaftTint : [ 0.75, 0.82, 0.95 ],
       cloudLightResponse : 1.0,
       cloudShadowStrength : 0.7,

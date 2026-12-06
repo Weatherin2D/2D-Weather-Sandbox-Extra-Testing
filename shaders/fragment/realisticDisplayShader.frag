@@ -1002,8 +1002,10 @@ vec4 computeCloudSmokeColor(float cloudwater, float precip, float dustAmt, float
   float shadeGate = smoothstep(0.35, 0.90, darkAmt);
   puffCol = mix(puffCol, puffCol * navyChroma, shadeGate * 0.18);
   // Wide faint haze under the base. Not a second cloud and not a hard stripe.
-  vec3 shaftCol = mix(vec3(0.50, 0.54, 0.60), precipTint, 0.18);
-  shaftCol *= mix(0.88, 1.0, clamp(lit, 0.0, 1.0));
+  // Rain is a cool blue-grey; snow stays in precipTint (already pale blue-white).
+  vec3 rainCol = vec3(0.42, 0.52, 0.66);
+  vec3 shaftCol = mix(rainCol, precipTint, clamp(rainSnowFactor, 0.0, 1.0));
+  shaftCol *= mix(0.9, 1.02, clamp(lit, 0.0, 1.0));
 
   vec3 cloudCol = (puffOpacity + shaftOpacity) > 1e-4
     ? (puffCol * puffOpacity + shaftCol * shaftOpacity * (1.0 - puffOpacity)) / max(cloudOpacity, 1e-4)
@@ -2108,6 +2110,14 @@ void main()
 
   vec3 sunTint = sunColor(scatering);
   vec3 finalLight = sunTint * lightIntensity;
+  // The sun grid is one value per cell. On a cloud that stamps a hard
+  // white step, so ease the bright cells where the cloud is actually drawn.
+  if (!belowTerrain && opacity > 0.04) {
+    float cloudAmt = smoothstep(0.06, 0.4, opacity);
+    float lum = max(dot(finalLight, vec3(0.2126, 0.7152, 0.0722)), 0.0);
+    float softLum = mix(lum, mix(lum, sqrt(max(lum, 0.0)) * 0.9, 0.55), cloudAmt);
+    finalLight *= softLum / max(lum, 1e-3);
+  }
 
 
   if (fract(cursor.w) > 0.5) {                                               // enable flashlight
