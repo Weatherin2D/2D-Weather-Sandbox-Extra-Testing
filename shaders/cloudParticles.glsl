@@ -147,6 +147,11 @@ CloudParticleShading shadeParticleCloud(
     }
   }
   tau *= mix(0.5, 1.35, clamp(cloudShadowStrength, 0.0, 1.0));
+  // The thin crown is the lit skin. The march was stepping through the
+  // body and turning those pixels black.
+  float interior = smoothstep(0.18, 0.62, alpha);
+  interior *= 1.0 - smoothstep(0.45, 0.92, topness) * 0.9;
+  tau *= interior;
   float trans = exp(-tau);
 
   // Wide crown: brightens gradually toward the top instead of a hard cap.
@@ -164,7 +169,7 @@ CloudParticleShading shadeParticleCloud(
   vec3 underCol = vec3(0.42, 0.48, 0.58);
   float skin = smoothstep(0.0, 0.85, crown * mix(0.55, 1.0, wrapL));
   vec3 albedo = mix(coreCol, crownCol, skin * 0.72);
-  albedo = mix(albedo, coreCol * 0.86, thickness * (1.0 - skin) * 0.45);
+  albedo = mix(albedo, coreCol * 0.86, thickness * (1.0 - skin) * smoothstep(0.28, 0.7, alpha) * 0.45);
   albedo = mix(albedo, underCol, under * 0.40);
   albedo = mix(albedo, crownCol, rim * 0.28);
   albedo = clamp(albedo, vec3(0.35), vec3(0.82));
