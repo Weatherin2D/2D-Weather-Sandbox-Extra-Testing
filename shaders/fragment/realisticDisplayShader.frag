@@ -999,12 +999,11 @@ vec4 computeCloudSmokeColor(float cloudwater, float precip, float dustAmt, float
   float darkAmt = pow(clamp(unlit * thickCloudMask, 0.0, 1.0), 1.05);
 
   vec3 puffCol = partShade.albedo;
-  // Navy chroma only in thick shade so daylight tops stay white.
-  float shadeGate = smoothstep(0.20, 0.80, darkAmt);
-  puffCol = mix(puffCol, puffCol * navyChroma, shadeGate * 0.62);
-  float sunLift = smoothstep(0.22, 0.85, lit) * (1.0 - shadeGate) * smoothstep(0.04, 0.35, cloudParticle);
-  puffCol *= mix(1.0, 1.10, sunLift);
-  puffCol += vec3(0.05, 0.045, 0.03) * sunLift * clamp(dayMask, 0.0, 1.0);
+  // A hint of blue only in deep shade. Daylight clouds stay white-to-grey.
+  float shadeGate = smoothstep(0.35, 0.90, darkAmt);
+  puffCol = mix(puffCol, puffCol * navyChroma, shadeGate * 0.18);
+  float sunLift = smoothstep(0.28, 0.90, lit) * (1.0 - shadeGate) * smoothstep(0.05, 0.40, cloudParticle);
+  puffCol *= mix(1.0, 1.06, sunLift);
 
   // Soft blue-grey veil under the cloud, with sun backlight. Not a second cloud body.
   vec3 shaftCol = mix(precipTint, navyChroma * 0.62, 0.28);
