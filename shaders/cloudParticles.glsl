@@ -1,19 +1,10 @@
-// Painterly cumulus. Large soft puffs, white tops, grey bases, and a
-// noise-texture edge that feathers into the sky. World-locked: no spin,
-// stretch, or scrolling warp. Rain stays a soft veil under the mass.
+// Smoke-style cloud particles. Many soft sprites spawn on cloudy cells.
+// Each sprite has its own round outline, so the edge is the sprite edge
+// and not a texture clipped by the sim cloud mask. Sprites do not rotate,
+// scroll, or share a basemap.
 //
-// Requires: waterTex, noiseTex, texelSize, resolution, visualQuality, view,
-//           iterNum, cloudShadowStrength, CLOUD / PRECIPITATION.
-
-#ifndef CLOUD_RAIN_STREAKS
-#define CLOUD_RAIN_STREAKS 1
-#endif
-#ifndef CLOUD_RAIN_SPEED
-#define CLOUD_RAIN_SPEED 0.30
-#endif
-#ifndef CLOUD_RAIN_SPACING
-#define CLOUD_RAIN_SPACING 0.55
-#endif
+// Requires: waterTex, texelSize, resolution, visualQuality, view,
+//           cloudShadowStrength, CLOUD / PRECIPITATION.
 
 vec2 cloudPartHash22(vec2 p)
 {
@@ -27,63 +18,50 @@ float cloudPartHash11(vec2 p)
   return cloudPartHash22(p).x;
 }
 
-// Slightly wider than tall, with a soft upper lobe.
-// Reach stays inside one cell so the 3x3 neighbourhood does not clip the sides.
+// Symmetric soft disk. local is in units of the sprite radius (edge = 1).
 float cloudFluffyPuffAlpha(vec2 local, float seed)
 {
-  vec2 h0 = cloudPartHash22(vec2(seed, seed * 2.17));
-  vec2 h1 = cloudPartHash22(vec2(seed * 1.7, seed * 4.9));
-  vec2 p = vec2(local.x * 0.90, local.y);
-  float r2 = dot(p, p);
-  if (r2 > 1.55)
+  float r2 = dot(local, local);
+  if (r2 > 1.0)
     return 0.0;
-
-  vec2 topL = p - vec2((h0.x - 0.5) * 0.36, 0.20);
-  vec2 sideL = p - vec2((h1.x - 0.5) * 0.48, (h1.y - 0.5) * 0.22);
-
-  float blob = exp(-dot(p, p) * 1.15)
-             + exp(-dot(topL, topL) * 1.85) * 0.70
-             + exp(-dot(sideL, sideL) * 2.20) * 0.42;
-  return clamp(blob * smoothstep(1.55, 0.08, r2), 0.0, 1.0);
+  return exp(-r2 * 2.15) * smoothstep(1.0, 0.12, r2);
 }
 
-void cloudMoistureRing4(vec2 uv, float reachPx, out float densMax, out float precMax)
+// 8 taps on a circle so a cloud just off this pixel is not missed
+// (a wide cross was sampling past small clouds and hard-cutting the edge).
+void cloudMoistureHalo(vec2 uv, float reachPx, out float densMax, out float precMax)
 {
   densMax = 0.0;
   precMax = 0.0;
-  vec2 r = texelSize * max(reachPx, 1.0);
+  float reach = max(reachPx, 1.5);
+  vec2 ax = vec2(texelSize.x * reach, 0.0);
+  vec2 ay = vec2(0.0, texelSize.y * reach);
+  vec2 dg = texelSize * reach * 0.7071;
   vec4 t;
-  t = texture(waterTex, clamp(uv + vec2(r.x, 0.0), vec2(0.001), vec2(0.999)));
+  t = texture(waterTex, clamp(uv + ax, vec2(0.001), vec2(0.999)));
   densMax = max(densMax, t[CLOUD]);
   precMax = max(precMax, t[PRECIPITATION]);
-  t = texture(waterTex, clamp(uv + vec2(-r.x, 0.0), vec2(0.001), vec2(0.999)));
+  t = texture(waterTex, clamp(uv - ax, vec2(0.001), vec2(0.999)));
   densMax = max(densMax, t[CLOUD]);
   precMax = max(precMax, t[PRECIPITATION]);
-  t = texture(waterTex, clamp(uv + vec2(0.0, r.y), vec2(0.001), vec2(0.999)));
+  t = texture(waterTex, clamp(uv + ay, vec2(0.001), vec2(0.999)));
   densMax = max(densMax, t[CLOUD]);
   precMax = max(precMax, t[PRECIPITATION]);
-  t = texture(waterTex, clamp(uv + vec2(0.0, -r.y), vec2(0.001), vec2(0.999)));
+  t = texture(waterTex, clamp(uv - ay, vec2(0.001), vec2(0.999)));
   densMax = max(densMax, t[CLOUD]);
   precMax = max(precMax, t[PRECIPITATION]);
-}
-
-float cloudRainStreaks(vec2 worldPos, vec2 windVel, float cellPx)
-{
-  float slant = clamp(windVel.x * 0.25, -0.6, 0.6);
-  float spacing = max(cellPx * CLOUD_RAIN_SPACING, 3.0);
-  float cu = (worldPos.x + slant * worldPos.y) / spacing;
-  float col = floor(cu);
-  float hc = cloudPartHash11(vec2(col, 17.0));
-
-  float fx = abs(fract(cu) - 0.5) * 2.0;
-  float line = 1.0 - smoothstep(0.10, 0.70, fx);
-
-  float phase = mod(iterNum, 1024.0);
-  float fall = (worldPos.y + phase * CLOUD_RAIN_SPEED * (0.8 + 0.4 * hc))
-             / max(cellPx * 2.5, 1e-3) + hc * 9.0;
-  float t = fract(fall);
-  float drop = smoothstep(0.0, 0.05, t) * (1.0 - smoothstep(0.05, 0.40, t));
-  return line * drop;
+  t = texture(waterTex, clamp(uv + vec2(dg.x, dg.y), vec2(0.001), vec2(0.999)));
+  densMax = max(densMax, t[CLOUD]);
+  precMax = max(precMax, t[PRECIPITATION]);
+  t = texture(waterTex, clamp(uv + vec2(-dg.x, dg.y), vec2(0.001), vec2(0.999)));
+  densMax = max(densMax, t[CLOUD]);
+  precMax = max(precMax, t[PRECIPITATION]);
+  t = texture(waterTex, clamp(uv + vec2(dg.x, -dg.y), vec2(0.001), vec2(0.999)));
+  densMax = max(densMax, t[CLOUD]);
+  precMax = max(precMax, t[PRECIPITATION]);
+  t = texture(waterTex, clamp(uv + vec2(-dg.x, -dg.y), vec2(0.001), vec2(0.999)));
+  densMax = max(densMax, t[CLOUD]);
+  precMax = max(precMax, t[PRECIPITATION]);
 }
 
 struct CloudParticleShading {
@@ -118,19 +96,19 @@ CloudParticleShading shadeParticleCloud(
 
   float q = clamp(visualQuality, 0.0, 1.0);
   float ds = max(densScale, 0.01);
-  float zoomNorm = clamp(view[2] / max(resolution.x, 1.0), 0.0, 1.0);
 
-  // Big cells so overlapping disks read as one painted mass, still inside 3x3.
-  float cellPx = mix(10.0, 6.5, q);
-  cellPx *= mix(1.06, 0.94, smoothstep(0.0015, 0.015, zoomNorm));
+  // Small lattice: many smoke sprites, not one texture across the cloud.
+  float cellPx = mix(5.2, 3.6, q);
 
   float dens = max(cloudwater, 0.0);
   float prec = max(precip, 0.0);
 
+  // Sprite radius in sim pixels. Empty pixels inside this distance still draw.
+  float spriteReach = cellPx * 1.45;
   if (dens < 0.006 && prec < 0.01) {
     float ringD = 0.0;
     float ringP = 0.0;
-    cloudMoistureRing4(cloudUV, cellPx * 1.8, ringD, ringP);
+    cloudMoistureHalo(cloudUV, spriteReach, ringD, ringP);
     if (ringD < 0.006 && ringP < 0.01)
       return outShade;
   }
@@ -149,78 +127,52 @@ CloudParticleShading shadeParticleCloud(
       vec2 rj = cloudPartHash22(cellId + vec2(19.7, 7.3));
       float seed = rj.x + rj.y * 0.73;
 
-      vec2 center = cellId + 0.5 + (rj - 0.5) * 0.55;
+      // Stable offset. It does not spin or follow the camera.
+      vec2 center = cellId + 0.5 + (rj - 0.5) * 0.80;
       vec2 centerUV = clamp((center * cellPx) * texelSize, vec2(0.001), vec2(0.999));
       vec4 moist = texture(waterTex, centerUV);
       float cDens = max(moist[CLOUD], 0.0);
       float cPrec = max(moist[PRECIPITATION], 0.0);
-      float cSpawn = smoothstep(0.004, 0.22, cDens);
+      float cSpawn = smoothstep(0.004, 0.20, cDens);
       float cPSpawn = smoothstep(0.008, 0.22, cPrec);
       if (cSpawn < 0.02 && cPSpawn < 0.02)
         continue;
 
-      // Keep enough puffs that thin cloud stays a mass instead of scattered holes.
       float cull = cloudPartHash11(cellId + seed);
-      if (cull > mix(0.55, 1.01, max(cSpawn, cPSpawn * 0.45)))
+      if (cull > mix(0.40, 1.01, max(cSpawn, cPSpawn * 0.40)))
         continue;
 
       vec2 delta = grid - center;
-      float radius = mix(0.95, 1.12, clamp(cDens * 0.18 + rj.y * 0.35, 0.0, 1.0));
+      // Stay under ~1.45 cells so the 3x3 loop still contains the sprite.
+      float radius = mix(1.05, 1.38, clamp(rj.y * 0.65 + cDens * 0.15, 0.0, 1.0));
       vec2 local = delta / radius;
       float pAlpha = cloudFluffyPuffAlpha(local, seed) * cSpawn * ds
-        * mix(0.75, 1.10, clamp(cDens * 0.14, 0.0, 1.0));
-      if (pAlpha < 0.008)
+        * mix(0.80, 1.15, clamp(cDens * 0.16, 0.0, 1.0));
+      if (pAlpha < 0.01)
         continue;
 
-      float oneMinus = 1.0 - cover;
-      cover += pAlpha * oneMinus;
-      // Weight by the raw alpha, not the saturated cover, or dense masses
-      // average to "always bright" and lose the grey base.
-      float topFace = clamp(0.42 + local.y * 0.95, 0.0, 1.0);
+      cover += pAlpha * (1.0 - cover);
+      float topFace = clamp(0.40 + local.y * 0.90, 0.0, 1.0);
       topAcc += pAlpha * topFace;
       topW += pAlpha;
 
-      if (cPSpawn > 0.05) {
-        vec2 veilLocal = vec2(local.x * 0.85, (local.y + 0.85) * 0.42);
-        float veil = exp(-dot(veilLocal, veilLocal) * 1.05) * cPSpawn;
-        precipCover += veil * (1.0 - precipCover) * 0.50;
+      if (cPSpawn > 0.06) {
+        vec2 veilLocal = vec2(local.x * 0.9, (local.y + 0.75) * 0.55);
+        float veil = exp(-dot(veilLocal, veilLocal) * 1.4) * cPSpawn;
+        precipCover += veil * (1.0 - precipCover) * 0.45;
       }
     }
   }
 
   float particleCover = clamp(cover, 0.0, 1.0);
   float precipParticle = clamp(precipCover, 0.0, 1.0);
-
-  // Two low-frequency noise taps: ragged cotton edge, faint brush inside.
-  // Only on pixels that already have cloud or rain.
-  float brush = 0.5;
-  if (particleCover > 0.004 || precipParticle > 0.02) {
-    vec2 nuv = worldPos * vec2(0.012, 0.018);
-    float n = texture(noiseTex, nuv).r;
-    float n2 = texture(noiseTex, nuv * 0.45 + vec2(2.3, 5.1)).r;
-    brush = clamp(n * 0.65 + n2 * 0.35, 0.0, 1.0);
-    // Cotton fringe: noise only softens the outline, the core stays solid.
-    float edge = 1.0 - smoothstep(0.10, 0.82, particleCover);
-    float ragged = mix(0.78, 1.0, smoothstep(0.30, 0.75, brush));
-    particleCover *= mix(1.0, ragged, edge * 0.50);
-    particleCover = clamp(particleCover, 0.0, 1.0);
-  }
-
-#if CLOUD_RAIN_STREAKS
-  if (precipParticle > 0.04) {
-    float streak = cloudRainStreaks(worldPos, windVel, cellPx);
-    float amt = 0.28 * smoothstep(0.05, 0.35, precipParticle);
-    precipParticle = clamp(precipParticle * mix(1.0, 0.72 + streak * 0.45, amt), 0.0, 1.0);
-  }
-#endif
-
   outShade.particleCover = particleCover;
   outShade.precipSoft = precipParticle;
   outShade.billow = particleCover;
 
-  float softMul = mix(0.90, 0.62, clamp((soft - 0.5) / 1.5, 0.0, 1.0));
-  float opacity = pow(particleCover, softMul);
-  opacity = max(opacity, pow(precipParticle, softMul) * 0.42);
+  float softMul = mix(0.95, 0.75, clamp((soft - 0.5) / 1.5, 0.0, 1.0));
+  float opacity = pow(max(particleCover, 0.0), softMul);
+  opacity = max(opacity, pow(precipParticle, softMul) * 0.40);
   if (opacity < 0.012)
     opacity = 0.0;
   outShade.opacity = clamp(opacity, 0.0, 1.0);
@@ -228,23 +180,17 @@ CloudParticleShading shadeParticleCloud(
 
   float litSmooth = smoothstep(0.04, 0.55, lit);
   float sunI = litSmooth * clamp(dayMask, 0.0, 1.0);
-  float top = topW > 1e-4 ? clamp(topAcc / topW, 0.0, 1.0) : 0.55;
-  // Painted grey patches on the shaded side only.
-  float greyPatch = smoothstep(0.38, 0.72, brush);
-  top = clamp(top - greyPatch * (1.0 - top) * 0.18, 0.0, 1.0);
+  float top = topW > 1e-4 ? clamp(topAcc / topW, 0.0, 1.0) : 0.5;
 
-  // Stay under 1. Scene sunlight multiplies this, so values above 1 clip the top white.
   vec3 topCol = brightTint * vec3(0.98, 0.98, 0.97);
-  vec3 baseCol = mix(vec3(0.50, 0.54, 0.60), darkTint, 0.10);
-  float cap = smoothstep(0.55, 0.95, top) * sunI;
-  float lightAmt = smoothstep(0.05, 0.90, top);
-  lightAmt = mix(lightAmt * 0.62, lightAmt, sunI);
+  vec3 baseCol = mix(vec3(0.52, 0.56, 0.62), darkTint, 0.10);
+  float lightAmt = smoothstep(0.08, 0.88, top);
+  lightAmt = mix(lightAmt * 0.64, lightAmt, sunI);
   vec3 albedo = mix(baseCol, topCol, lightAmt);
-  albedo = mix(albedo, topCol, cap * 0.22);
-  float thick = smoothstep(0.10, 0.55, particleCover);
-  float shadeAmt = (1.0 - top) * thick * mix(0.12, 0.38, clamp(cloudShadowStrength, 0.0, 1.0));
-  shadeAmt = max(shadeAmt, (1.0 - sunI) * thick * 0.30);
-  albedo = mix(albedo, albedo * vec3(0.86, 0.88, 0.92), shadeAmt);
+  float thick = smoothstep(0.12, 0.55, particleCover);
+  float shadeAmt = (1.0 - top) * thick * mix(0.10, 0.34, clamp(cloudShadowStrength, 0.0, 1.0));
+  shadeAmt = max(shadeAmt, (1.0 - sunI) * thick * 0.26);
+  albedo = mix(albedo, albedo * vec3(0.88, 0.90, 0.94), shadeAmt);
   outShade.albedo = clamp(albedo, 0.0, 1.0);
   return outShade;
 }
