@@ -27,23 +27,24 @@ float cloudPartHash11(vec2 p)
   return cloudPartHash22(p).x;
 }
 
-// Wider than tall, with a soft upper lobe. No rotation or noise warp.
+// Slightly wider than tall, with a soft upper lobe.
+// Reach stays inside one cell so the 3x3 neighbourhood does not clip the sides.
 float cloudFluffyPuffAlpha(vec2 local, float seed)
 {
   vec2 h0 = cloudPartHash22(vec2(seed, seed * 2.17));
   vec2 h1 = cloudPartHash22(vec2(seed * 1.7, seed * 4.9));
-  vec2 p = vec2(local.x * 0.78, local.y * 1.05);
+  vec2 p = vec2(local.x * 0.90, local.y);
   float r2 = dot(p, p);
-  if (r2 > 2.05)
+  if (r2 > 1.55)
     return 0.0;
 
-  vec2 topL = p - vec2((h0.x - 0.5) * 0.46, 0.24);
-  vec2 sideL = p - vec2((h1.x - 0.5) * 0.72, (h1.y - 0.5) * 0.26);
+  vec2 topL = p - vec2((h0.x - 0.5) * 0.36, 0.20);
+  vec2 sideL = p - vec2((h1.x - 0.5) * 0.48, (h1.y - 0.5) * 0.22);
 
-  float blob = exp(-dot(p, p) * 1.02)
-             + exp(-dot(topL, topL) * 1.65) * 0.75
-             + exp(-dot(sideL, sideL) * 2.05) * 0.46;
-  return clamp(blob * smoothstep(2.05, 0.10, r2), 0.0, 1.0);
+  float blob = exp(-dot(p, p) * 1.15)
+             + exp(-dot(topL, topL) * 1.85) * 0.70
+             + exp(-dot(sideL, sideL) * 2.20) * 0.42;
+  return clamp(blob * smoothstep(1.55, 0.08, r2), 0.0, 1.0);
 }
 
 void cloudMoistureRing4(vec2 uv, float reachPx, out float densMax, out float precMax)
@@ -129,7 +130,7 @@ CloudParticleShading shadeParticleCloud(
   if (dens < 0.006 && prec < 0.01) {
     float ringD = 0.0;
     float ringP = 0.0;
-    cloudMoistureRing4(cloudUV, cellPx * 2.3, ringD, ringP);
+    cloudMoistureRing4(cloudUV, cellPx * 1.8, ringD, ringP);
     if (ringD < 0.006 && ringP < 0.01)
       return outShade;
   }
@@ -140,6 +141,7 @@ CloudParticleShading shadeParticleCloud(
   float cover = 0.0;
   float precipCover = 0.0;
   float topAcc = 0.0;
+  float topW = 0.0;
 
   for (int oy = -1; oy <= 1; oy++) {
     for (int ox = -1; ox <= 1; ox++) {
@@ -152,17 +154,18 @@ CloudParticleShading shadeParticleCloud(
       vec4 moist = texture(waterTex, centerUV);
       float cDens = max(moist[CLOUD], 0.0);
       float cPrec = max(moist[PRECIPITATION], 0.0);
-      float cSpawn = smoothstep(0.005, 0.16, cDens);
-      float cPSpawn = smoothstep(0.008, 0.20, cPrec);
-      if (cSpawn < 0.015 && cPSpawn < 0.015)
+      float cSpawn = smoothstep(0.004, 0.22, cDens);
+      float cPSpawn = smoothstep(0.008, 0.22, cPrec);
+      if (cSpawn < 0.02 && cPSpawn < 0.02)
         continue;
 
+      // Keep enough puffs that thin cloud stays a mass instead of scattered holes.
       float cull = cloudPartHash11(cellId + seed);
-      if (cull > mix(0.22, 1.01, max(cSpawn, cPSpawn * 0.45)))
+      if (cull > mix(0.55, 1.01, max(cSpawn, cPSpawn * 0.45)))
         continue;
 
       vec2 delta = grid - center;
-      float radius = mix(1.05, 1.28, clamp(cDens * 0.18 + rj.y * 0.35, 0.0, 1.0));
+      float radius = mix(0.95, 1.12, clamp(cDens * 0.18 + rj.y * 0.35, 0.0, 1.0));
       vec2 local = delta / radius;
       float pAlpha = cloudFluffyPuffAlpha(local, seed) * cSpawn * ds
         * mix(0.75, 1.10, clamp(cDens * 0.14, 0.0, 1.0));
@@ -171,8 +174,11 @@ CloudParticleShading shadeParticleCloud(
 
       float oneMinus = 1.0 - cover;
       cover += pAlpha * oneMinus;
-      // +Y is up.
-      topAcc += pAlpha * clamp(0.50 + local.y * 0.85, 0.0, 1.0);
+      // Weight by the raw alpha, not the saturated cover, or dense masses
+      // average to "always bright" and lose the grey base.
+      float topFace = clamp(0.42 + local.y * 0.95, 0.0, 1.0);
+      topAcc += pAlpha * topFace;
+      topW += pAlpha;
 
       if (cPSpawn > 0.05) {
         vec2 veilLocal = vec2(local.x * 0.85, (local.y + 0.85) * 0.42);
@@ -222,23 +228,23 @@ CloudParticleShading shadeParticleCloud(
 
   float litSmooth = smoothstep(0.04, 0.55, lit);
   float sunI = litSmooth * clamp(dayMask, 0.0, 1.0);
-  float top = cover > 1e-4 ? clamp(topAcc / max(cover, 1e-4), 0.0, 1.0) : 0.55;
+  float top = topW > 1e-4 ? clamp(topAcc / topW, 0.0, 1.0) : 0.55;
   // Painted grey patches on the shaded side only.
   float greyPatch = smoothstep(0.38, 0.72, brush);
   top = clamp(top - greyPatch * (1.0 - top) * 0.18, 0.0, 1.0);
 
-  vec3 topCol = brightTint * vec3(1.08, 1.06, 1.03);
-  vec3 baseCol = mix(vec3(0.58, 0.62, 0.68), darkTint, 0.12);
-  // Long gradient: bright cap, then a slow fall into grey.
-  float cap = smoothstep(0.42, 0.92, top) * sunI;
-  float lightAmt = smoothstep(0.02, 0.88, top);
-  lightAmt = mix(lightAmt * 0.70, lightAmt, sunI);
+  // Stay under 1. Scene sunlight multiplies this, so values above 1 clip the top white.
+  vec3 topCol = brightTint * vec3(0.98, 0.98, 0.97);
+  vec3 baseCol = mix(vec3(0.50, 0.54, 0.60), darkTint, 0.10);
+  float cap = smoothstep(0.55, 0.95, top) * sunI;
+  float lightAmt = smoothstep(0.05, 0.90, top);
+  lightAmt = mix(lightAmt * 0.62, lightAmt, sunI);
   vec3 albedo = mix(baseCol, topCol, lightAmt);
-  albedo += topCol * cap * 0.16;
+  albedo = mix(albedo, topCol, cap * 0.22);
   float thick = smoothstep(0.10, 0.55, particleCover);
-  float shadeAmt = (1.0 - top) * thick * mix(0.10, 0.32, clamp(cloudShadowStrength, 0.0, 1.0));
-  shadeAmt = max(shadeAmt, (1.0 - sunI) * thick * 0.28);
-  albedo = mix(albedo, albedo * vec3(0.90, 0.92, 0.96), shadeAmt);
-  outShade.albedo = clamp(albedo, 0.0, 1.28);
+  float shadeAmt = (1.0 - top) * thick * mix(0.12, 0.38, clamp(cloudShadowStrength, 0.0, 1.0));
+  shadeAmt = max(shadeAmt, (1.0 - sunI) * thick * 0.30);
+  albedo = mix(albedo, albedo * vec3(0.86, 0.88, 0.92), shadeAmt);
+  outShade.albedo = clamp(albedo, 0.0, 1.0);
   return outShade;
 }

@@ -1002,7 +1002,7 @@ vec4 computeCloudSmokeColor(float cloudwater, float precip, float dustAmt, float
   float shadeGate = smoothstep(0.35, 0.90, darkAmt);
   puffCol = mix(puffCol, puffCol * navyChroma, shadeGate * 0.18);
   float sunLift = smoothstep(0.28, 0.90, lit) * (1.0 - shadeGate) * smoothstep(0.05, 0.40, cloudParticle);
-  puffCol *= mix(1.0, 1.06, sunLift);
+  puffCol *= mix(1.0, 1.03, sunLift);
 
   // Underside continues the grey cloud, then fades. Not a separate blue column.
   vec3 shaftCol = mix(vec3(0.55, 0.59, 0.66), precipTint, 0.28);
@@ -1031,8 +1031,8 @@ vec4 computeCloudSmokeColor(float cloudwater, float precip, float dustAmt, float
     float coreProbe = smoothstep(0.06, 0.40, clamp(precip * 0.55, 0.0, 1.0))
       * smoothstep(0.04, 0.35, shaftAmt + 0.20);
     float sheetProbe = max(shaftProbe, coreProbe);
-    // Light rain or thick cloud body also carries the cast when the column beneath is intense.
-    sheetProbe = max(sheetProbe, max(smoothstep(0.01, 0.20, precip), thickCloudMask * 0.85));
+    // Teal only where there is real precip. A thick dry cloud used to take the cast too.
+    sheetProbe = max(sheetProbe, smoothstep(0.06, 0.28, precip) * max(thickCloudMask, 0.35));
     if (greenHueStrength > 0.001 && dayGate > 0.001 && sheetProbe > 0.015
         && lit < 0.85) {
       // 4-tap precip blur (water only) — fills holes without the old 16-sample cost
@@ -2187,10 +2187,12 @@ void main()
     float deepLum = max(dot(deepCloudNavySat, vec3(0.2126, 0.7152, 0.0722)), 1e-4);
     vec3 navyChroma = mix(vec3(1.0), deepCloudNavySat / deepLum, 0.78);
     float lum = max(dot(finalColor, vec3(0.2126, 0.7152, 0.0722)), 0.0);
-    float bodyAmt = smoothstep(0.20, 0.70, opacity);
-    float blueAmt = mix(0.18, 0.55, bodyAmt) * (0.45 + 0.55 * (1.0 - smoothstep(0.15, 0.55, lightIntensity)));
+    float bodyAmt = smoothstep(0.25, 0.75, opacity);
+    // Sunlit tops stay white. Navy only builds once the cloud is actually in shadow.
+    float inShade = 1.0 - smoothstep(0.28, 0.78, lightIntensity);
+    float blueAmt = bodyAmt * inShade * 0.32;
     vec3 tinted = navyChroma * lum;
-    finalColor = mix(finalColor, tinted, clamp(blueAmt, 0.0, 0.65));
+    finalColor = mix(finalColor, tinted, clamp(blueAmt, 0.0, 0.32));
   }
 
   // Keep precip-sheet teal through navy cast / fill — soft tint, sun still kills it.
