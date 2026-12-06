@@ -94,8 +94,10 @@ void main()
   float invRhoX = 1.0;
   float invRhoY = 1.0;
   if (anelastic != 0) {
-    invRhoX = 1.0 / refDensityNorm(refProfileTex, cellY, simResolution.y);
-    invRhoY = 1.0 / refDensityNorm(refProfileTex, cellY + 0.5, simResolution.y);
+    // Cap the density ratio. Uncapped 1/rho aloft turns a modest pressure
+    // difference into a velocity that hits the cap in one step.
+    invRhoX = clamp(1.0 / max(refDensityNorm(refProfileTex, cellY, simResolution.y), 1e-3), 0.0, 4.0);
+    invRhoY = clamp(1.0 / max(refDensityNorm(refProfileTex, cellY + 0.5, simResolution.y), 1e-3), 0.0, 4.0);
   }
 
   // set boundaries: no flow in or out of wall cells
@@ -120,14 +122,16 @@ void main()
     if (xBlocked) {
       base[VX] = 0.0;                                  // Since X velocity is defined at the right of the cell, it has to be done in the cell to the left of the wall
     } else {
-      base[VX] += (pEff - pEffXp) * invRhoX; // The velocity through the cell changes proportionally to the pressure gradient across the cell. It's basically just newtons 2nd law.
+      // One step cannot add more than 0.45 cells of speed, so a saturated
+      // pressure field cannot slam every cell to the velocity limit.
+      base[VX] += clamp(simFiniteOr((pEff - pEffXp) * invRhoX, 0.0), -0.45, 0.45);
 
       // Synoptic Low/High as a hydrostatically balanced background pressure: horizontal gradient only.
       if (synopticCoupling > 0.0 && synopticCount > 0)
-        base[VX] += synopticCoupling * (synopticFluidPressure(cellX, cellY) - synopticFluidPressure(cellX + 1.0, cellY)) * invRhoX;
+        base[VX] += clamp(simFiniteOr(synopticCoupling * (synopticFluidPressure(cellX, cellY) - synopticFluidPressure(cellX + 1.0, cellY)) * invRhoX, 0.0), -0.45, 0.45);
     }
 
-    base[VY] += (pEff - pEffYp) * invRhoY;
+    base[VY] += clamp(simFiniteOr((pEff - pEffYp) * invRhoY, 0.0), -0.45, 0.45);
 
     if (acousticSubstep != 0) {
       base = sanitizeSimBase(base, wall[DISTANCE]);

@@ -325,12 +325,15 @@ void main()
     vec2 vortForceXmY0 = texture(vortForceTex, texCoordXmY0).xy;
     vec2 vortForceX0Ym = texture(vortForceTex, texCoordX0Ym).xy;
 
-    float velocityFactor = length(base.xy) * 0.1; // 0.2
-
-    // apply vorticity force
-    vec2 vortApply = vec2(vortForceX0Y0.x + vortForceX0Ym.x, vortForceX0Y0.y + vortForceXmY0.y) * (vorticity + velocityFactor);
+    // Confinement strength stays at the vorticity setting. Scaling it by wind
+    // speed was positive feedback: faster flow made a bigger kick, which pinned
+    // the whole field at the velocity cap (the red/blue blow-up).
+    vec2 vortApply = vec2(vortForceX0Y0.x + vortForceX0Ym.x, vortForceX0Y0.y + vortForceXmY0.y) * vorticity;
     vortApply.x = simFiniteOr(vortApply.x, 0.0);
     vortApply.y = simFiniteOr(vortApply.y, 0.0);
+    float vortMag = length(vortApply);
+    if (vortMag > 0.04)
+      vortApply *= 0.04 / vortMag;
     base.xy += vortApply;
     //}
 
