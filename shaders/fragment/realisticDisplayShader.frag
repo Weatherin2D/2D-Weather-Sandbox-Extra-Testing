@@ -487,12 +487,8 @@ float lightningIntensityOverTime(float Tin, vec2 lightningPos, float intensity)
 vec3 getLightningColor(float boltSeed)
 {
   float r = random2d(vec2(boltSeed * 0.001, boltSeed * 0.00137));
-  if (r < 0.40) return vec3(0.60, 0.75, 1.00);
-  if (r < 0.65) return vec3(0.65, 0.45, 1.00);
-  if (r < 0.80) return vec3(1.00, 0.90, 0.65);
-  if (r < 0.92) return vec3(0.30, 0.50, 1.00);
-  if (r < 0.97) return vec3(1.00, 0.93, 0.72);
-  return vec3(1.00, 0.78, 0.72);
+  // Small white-to-blue spread. The hot core stays white in segGlow.
+  return mix(vec3(0.94, 0.97, 1.00), vec3(0.72, 0.84, 1.00), r);
 }
 
 float spiderSegSDF(vec2 p, vec2 a, vec2 b) {
@@ -501,10 +497,20 @@ float spiderSegSDF(vec2 p, vec2 a, vec2 b) {
   return length(p - a - t * ab);
 }
 
-float segGlow(float d, float coreR) {
-  return exp(-d / coreR) * 2.0
-       + exp(-d / (coreR * 3.5)) * 0.18
-       + exp(-d / (coreR * 6.0)) * 0.04;
+// Hot-white core, wider blue-white corona. coreR is the leader/return radius.
+vec3 segGlow(float d, float coreR) {
+  float r = max(coreR, 1e-5);
+  vec3 core = vec3(1.00, 0.98, 0.95) * exp(-d / (r * 0.42)) * 2.6;
+  vec3 halo = vec3(0.62, 0.78, 1.00) * exp(-d / (r * 4.8)) * 0.20;
+  return core + halo;
+}
+
+float lightningStrokeRadius(float T, float spiderProg, vec2 lightningPos)
+{
+  if (T < 1.0)
+    return mix(0.42, 0.70, clamp(spiderProg, 0.0, 1.0));
+  float env = lightningReturnStrokeEnvelope(T - 1.0, lightningFlashPulseCount(lightningPos), lightningPos);
+  return mix(0.85, 1.40, clamp(env, 0.0, 1.0));
 }
 
 // lodReduced: 0 = full Enhanced detail, 1 = coarsened (same seeds/angles, fewer segs).
@@ -521,6 +527,7 @@ vec3 displaySpiderLightning(vec2 sampleUV, vec2 lightningPos, float T, float bol
       : 500.0 * lightningReturnStrokeEnvelope(T - 1.0, lightningFlashPulseCount(lightningPos), lightningPos);
   // Look sliders applied after HDR tonemap in main (pre-tonemap multiply is crushed).
   if (flashBright < 0.0001) return vec3(0.0);
+  float strokeR = lightningStrokeRadius(T, spiderProg, lightningPos);
 
   bool reduced = lodReduced > 0.5;
   int msegs = reduced ? 20 : 40;
@@ -533,7 +540,7 @@ vec3 displaySpiderLightning(vec2 sampleUV, vec2 lightningPos, float T, float bol
   vec2 p      = vec2(sampleUV.x * aspectRatios[0], sampleUV.y);
   vec2 origin = vec2(lightningPos.x * aspectRatios[0], lightningPos.y);
 
-  float totalGlow = 0.0;
+  vec3 totalGlow = vec3(0.0);
   vec2  mVerts[41];
   vec2  sVerts[17];
 
@@ -571,7 +578,7 @@ vec3 displaySpiderLightning(vec2 sampleUV, vec2 lightningPos, float T, float bol
         if (d < minD) { minD = d; minFade = fade; }
         if (minD < mainCoreR * 0.5) break;
       }
-      totalGlow += segGlow(minD, mainCoreR) * minFade;
+      totalGlow += segGlow(minD, mainCoreR * strokeR) * minFade;
 
       for (int s = 0; s < 3; s++) {
         if (s >= nSubs) break;
@@ -602,13 +609,13 @@ vec3 displaySpiderLightning(vec2 sampleUV, vec2 lightningPos, float T, float bol
             if (d < sMinD) { sMinD = d; sMinFade = fade; }
             if (sMinD < subCoreR * 0.5) break;
           }
-          totalGlow += segGlow(sMinD, subCoreR) * sMinFade * 0.44;
+          totalGlow += segGlow(sMinD, subCoreR * strokeR) * sMinFade * 0.44;
         }
       }
     }
   }
 
-  return getLightningColor(boltSeed) * totalGlow * flashBright;
+  return mix(totalGlow, totalGlow * getLightningColor(boltSeed), 0.22) * flashBright;
 }
 
 // sdfQuality: 0 Fast / 1 Balanced / 2 Full — arms only when Full.
@@ -629,6 +636,7 @@ vec3 displayCGLightning(vec2 sampleUV, vec2 lightningPos, float T, float boltSee
       : 300.0 * lightningReturnStrokeEnvelope(T - 1.0, lightningFlashPulseCount(lightningPos), lightningPos);
   // Look sliders applied after HDR tonemap in main (pre-tonemap multiply is crushed).
   if (flashBright < 0.0001) return vec3(0.0);
+  float strokeR = lightningStrokeRadius(T, spiderProg, lightningPos);
 
   bool reduced = lodReduced > 0.5;
   bool drawArms = sdfQuality > 1.5;
@@ -679,7 +687,7 @@ vec3 displayCGLightning(vec2 sampleUV, vec2 lightningPos, float T, float boltSee
   // Budget extra length so zigzags still reach; final remap guarantees contact.
   float stepLen = (reach / float(mainSegs)) / 0.72;
 
-  float totalGlow = 0.0;
+  vec3 totalGlow = vec3(0.0);
 
   vec2  cgVerts[49];
   cgVerts[0] = origin;
@@ -739,7 +747,7 @@ vec3 displayCGLightning(vec2 sampleUV, vec2 lightningPos, float T, float boltSee
       if (d < minD) { minD = d; minFade = fade; }
       if (minD < mainCoreR * 0.5) break;
     }
-    totalGlow += segGlow(minD, mainCoreR) * minFade;
+    totalGlow += segGlow(minD, mainCoreR * strokeR) * minFade;
   }
 
   vec2 sbVerts[25];
@@ -772,7 +780,7 @@ vec3 displayCGLightning(vec2 sampleUV, vec2 lightningPos, float T, float boltSee
       if (d < sbMinD) { sbMinD = d; sbMinFade = fade * (1.0 - t0 * 0.55); }
       if (sbMinD < branchCoreR * 0.5) break;
     }
-    totalGlow += segGlow(sbMinD, branchCoreR) * sbMinFade * 0.50;
+    totalGlow += segGlow(sbMinD, branchCoreR * strokeR) * sbMinFade * 0.50;
   }
 
   vec2 armVerts[41];
@@ -812,7 +820,7 @@ vec3 displayCGLightning(vec2 sampleUV, vec2 lightningPos, float T, float boltSee
         if (d < armMinD) { armMinD = d; armMinFade = fade; }
         if (armMinD < armCoreR * 0.5) break;
       }
-      totalGlow += segGlow(armMinD, armCoreR) * armMinFade * 0.65;
+      totalGlow += segGlow(armMinD, armCoreR * strokeR) * armMinFade * 0.65;
 
       for (int as = 0; as < 2; as++) {
         if (as >= nAsubs) break;
@@ -843,13 +851,13 @@ vec3 displayCGLightning(vec2 sampleUV, vec2 lightningPos, float T, float boltSee
             if (d < asubMinD) { asubMinD = d; asubMinFade = fade; }
             if (asubMinD < armSubCoreR * 0.5) break;
           }
-          totalGlow += segGlow(asubMinD, armSubCoreR) * asubMinFade * 0.30;
+          totalGlow += segGlow(asubMinD, armSubCoreR * strokeR) * asubMinFade * 0.30;
         }
       }
     }
   }
 
-  return getLightningColor(boltSeed) * totalGlow * flashBright;
+  return mix(totalGlow, totalGlow * getLightningColor(boltSeed), 0.22) * flashBright;
 }
 
 vec3 displayLightning(vec2 pos, float lightningTime, float currentLightningIntensity)
@@ -1266,14 +1274,15 @@ void applyAirLightning(vec2 uv, float cloudwater, float precip, float cloudDensi
       vec2 ldist = vec2((lightningPos.x - uv.x) * aspectRatios[0], lightningPos.y * 0.5 - uv.y);
       float ldistSq = dot(ldist, ldist);
       // Enhanced-V2 strength (0.0006 / +0.008), still gated by mediaMask.
-      float lOnLight = 0.0006 / (ldistSq + 0.008);
+      float lOnLight = 0.00105 / (ldistSq + 0.0065);
       lOnLight *= currentLightningIntensity * lightningCloudFill * mediaMask;
       // Fill uses muted look sliders (bolts still get full post-tonemap look).
       float fillLook = mix(1.0, max(ltBrightness, 0.02) * max(ltContrast, 0.02), 0.35);
       float fillGlow = mix(1.0, 0.35 + 0.95 * max(ltGlowStrength, 0.0), 0.28);
+      vec3 fillTint = mix(vec3(0.92, 0.96, 1.0), getLightningColor(lightningStartIterNum), 0.35);
       lightningFillLight += softClipFlash(
-          tintLightningVolume(getLightningColor(lightningStartIterNum) * lOnLight, cloudBrightTint))
-        * fillLook * fillGlow * 0.5;
+          tintLightningVolume(fillTint * lOnLight, cloudBrightTint))
+        * fillLook * fillGlow * 0.8;
     }
   }
 
