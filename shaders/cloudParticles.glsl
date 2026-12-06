@@ -224,8 +224,8 @@ CloudParticleShading shadeParticleCloud(
   float sunI = litSmooth * clamp(dayMask, 0.0, 1.0);
   float top = cover > 1e-4 ? clamp(topAcc / max(cover, 1e-4), 0.0, 1.0) : 0.55;
   // Painted grey patches on the shaded side only.
-  float patch = smoothstep(0.38, 0.72, brush);
-  top = clamp(top - patch * (1.0 - top) * 0.18, 0.0, 1.0);
+  float greyPatch = smoothstep(0.38, 0.72, brush);
+  top = clamp(top - greyPatch * (1.0 - top) * 0.18, 0.0, 1.0);
 
   vec3 topCol = brightTint * vec3(1.08, 1.06, 1.03);
   vec3 baseCol = mix(vec3(0.58, 0.62, 0.68), darkTint, 0.12);
