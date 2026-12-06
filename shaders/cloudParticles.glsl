@@ -105,9 +105,10 @@ CloudParticleShading shadeParticleCloud(
   float blurP = (prec + pL + pR + pD + pU) / 5.0;
 
   float absorb = mix(16.0, 30.0, clamp((soft - 0.5) / 1.5, 0.0, 1.0));
-  float coreA = (1.0 - exp(-dens * absorb * ds)) * smoothstep(0.002, 0.04, dens);
-  float edgeA = (1.0 - exp(-blurD * absorb * ds)) * smoothstep(0.001, 0.03, blurD);
-  float alpha = clamp(max(coreA, edgeA * 0.92), 0.0, 1.0);
+  float coreA = (1.0 - exp(-dens * absorb * ds)) * smoothstep(0.004, 0.08, dens);
+  float edgeA = (1.0 - exp(-blurD * absorb * 0.65 * ds)) * smoothstep(0.0008, 0.045, blurD);
+  // The visible edge is the blur. The raw cell only fills the interior.
+  float alpha = clamp(max(coreA * 0.85, edgeA), 0.0, 1.0);
 
   float precipA = 1.0 - exp(-max(prec, blurP) * 12.0 * ds);
   precipA *= smoothstep(0.004, 0.08, max(prec, blurP)) * (1.0 - smoothstep(0.22, 0.62, alpha));
@@ -122,10 +123,10 @@ CloudParticleShading shadeParticleCloud(
   float pIgnore = 0.0;
   cloudSample(cloudUV + vec2(0.0, rad.y * 2.6), dUFar, pIgnore);
   float above = dU * 0.5 + dUFar * 0.5;
-  float column = dens + above + dD;
-  float topRaw = column > 1e-4 ? (dens + dD * 0.2 - above) / column : 0.0;
-  float topness = smoothstep(-0.25, 0.95, topRaw);
-  float thickness = smoothstep(0.02, 0.28, max(dens, blurD * 0.5));
+  // How much cloud sits overhead. A long ramp, so the lit top is a gradient.
+  float overhead = smoothstep(0.0, 0.22, above);
+  float topness = 1.0 - overhead;
+  float thickness = smoothstep(0.03, 0.35, max(dens, blurD));
 
   vec2 grad = vec2(dL - dR, dD - dU);
   float edgeAmt = smoothstep(0.003, 0.07, length(grad));
@@ -154,25 +155,18 @@ CloudParticleShading shadeParticleCloud(
   tau *= interior;
   float trans = exp(-tau);
 
-  // Wide crown: brightens gradually toward the top instead of a hard cap.
-  float crown = smoothstep(0.08, 0.92, topness) * trans * sunI;
-  float under = smoothstep(0.15, 0.85, (1.0 - topness) * thickness);
+  // Soft light down the column. No rim along the density contour — that
+  // was the hard white band and the jagged inner streaks.
+  float crown = smoothstep(0.15, 0.85, topness) * mix(0.55, 1.0, trans) * sunI;
+  float under = smoothstep(0.2, 0.8, overhead * thickness);
 
-  vec2 nxy = N.xy;
-  float nlen = length(nxy);
-  float facing = nlen > 1e-3 ? clamp(dot(nxy / nlen, normalize(L.xy + vec2(1e-4, 0.45))), 0.0, 1.0) : 0.0;
-  float fringe = pow(clamp(1.0 - smoothstep(0.02, 0.75, alpha), 0.0, 1.0), 1.35) * alpha;
-  float rim = fringe * facing * trans * sunI;
-
-  vec3 crownCol = clamp(brightTint * vec3(0.78, 0.77, 0.75), vec3(0.35), vec3(0.82));
-  vec3 coreCol = clamp(mix(vec3(0.40, 0.44, 0.50), darkTint, 0.18), vec3(0.32), vec3(0.62));
-  vec3 underCol = vec3(0.42, 0.48, 0.58);
-  float skin = smoothstep(0.0, 0.85, crown * mix(0.55, 1.0, wrapL));
-  vec3 albedo = mix(coreCol, crownCol, skin * 0.72);
-  albedo = mix(albedo, coreCol * 0.86, thickness * (1.0 - skin) * smoothstep(0.28, 0.7, alpha) * 0.45);
-  albedo = mix(albedo, underCol, under * 0.40);
-  albedo = mix(albedo, crownCol, rim * 0.28);
-  albedo = clamp(albedo, vec3(0.35), vec3(0.82));
+  vec3 crownCol = clamp(brightTint * vec3(0.72, 0.72, 0.70), vec3(0.40), vec3(0.78));
+  vec3 coreCol = clamp(mix(vec3(0.46, 0.50, 0.56), darkTint, 0.12), vec3(0.36), vec3(0.62));
+  vec3 underCol = vec3(0.40, 0.46, 0.54);
+  vec3 albedo = mix(coreCol, crownCol, crown * mix(0.65, 1.0, wrapL) * 0.55);
+  albedo = mix(albedo, coreCol * 0.9, thickness * (1.0 - crown) * smoothstep(0.35, 0.8, alpha) * 0.4);
+  albedo = mix(albedo, underCol, under * 0.35);
+  albedo = clamp(albedo, vec3(0.36), vec3(0.78));
 
   outShade.particleCover = alpha;
   outShade.precipSoft = precipA;
