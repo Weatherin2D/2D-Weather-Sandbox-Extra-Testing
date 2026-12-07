@@ -105,11 +105,25 @@ CloudParticleShading shadeParticleCloud(
   // The visible edge is the blur. The raw cell only fills the interior.
   float alpha = clamp(max(coreA * 0.85, edgeA), 0.0, 1.0);
 
-  // Thin haze, not a solid Beer volume. The exp curve was turning rain into a plastic sheet.
+  // Billow the edge only. The core stays solid so noise cannot punch holes.
+  float cd = clamp(max(dens, blurD) * 1.5, 0.0, 1.0);
+  float n1 = texture(noiseTex, worldPos * vec2(0.010, 0.016)).r;
+  float n2 = texture(noiseTex, worldPos * vec2(0.024, 0.036) + 2.3).r;
+  float erode = n1 * 0.55 + n2 * 0.30;
+  float billowed = clamp((cd - erode * 0.4) / max(1.0 - erode * 0.4, 0.35), 0.0, 1.0);
+  float edgeW = 1.0 - smoothstep(0.18, 0.6, cd);
+  alpha = clamp(mix(alpha, billowed, edgeW), 0.0, 1.0);
+
+  // Rain: curtain bands times falling streaks, not a solid sheet.
   float pBody = max(prec, blurP);
-  float precipA = smoothstep(0.01, 0.4, pBody) * 0.42;
-  precipA *= 1.0 - smoothstep(0.12, 0.5, alpha);
-  precipA = clamp(precipA, 0.0, 0.42);
+  float scroll = iterNum * 0.012;
+  float streaks = texture(noiseTex, vec2((worldPos.x + worldPos.y * 0.12) * 0.045, worldPos.y * 0.01 + scroll)).r;
+  float curtains = texture(noiseTex, vec2(worldPos.x * 0.008 + 5.0, worldPos.y * 0.0025 + scroll * 0.25)).g;
+  float rain = clamp(pBody * 1.1, 0.0, 1.0);
+  rain *= (0.28 + 0.9 * smoothstep(0.3, 0.8, curtains));
+  rain *= (0.22 + 1.15 * streaks * streaks);
+  rain *= 1.0 - smoothstep(0.12, 0.55, alpha);
+  float precipA = clamp(rain * 0.5, 0.0, 0.48);
 
   if (alpha < 0.004 && precipA < 0.004)
     return outShade;
@@ -128,33 +142,30 @@ CloudParticleShading shadeParticleCloud(
 
   vec3 L = cloudSunDirection();
   float sunI = smoothstep(0.04, 0.50, lit) * clamp(dayMask, 0.0, 1.0);
-  float wrapL = clamp(dot(N, L) * 0.6 + 0.4, 0.0, 1.0);
+  float wrapL = clamp(dot(N, L) * 0.55 + 0.45, 0.0, 1.0);
 
-    // Overhead sample only. Extra sun taps on every cloudy pixel were a GPU reset.
-  float tau = dU * 3.0;
-  tau *= mix(0.5, 1.35, clamp(cloudShadowStrength, 0.0, 1.0));
-  // The thin crown is the lit skin. The march was stepping through the
-  // body and turning those pixels black.
-  float interior = smoothstep(0.18, 0.62, alpha);
-  interior *= 1.0 - smoothstep(0.45, 0.92, topness) * 0.9;
-  tau *= interior;
+  // Overhead darkening only. Extra sun taps were resetting the GPU.
+  float tau = above * mix(2.2, 5.5, clamp(cloudShadowStrength, 0.0, 1.0));
+  tau *= smoothstep(0.2, 0.65, alpha);
   float trans = exp(-tau);
 
-  // Soft light down the column. No rim along the density contour — that
-  // was the hard white band and the jagged inner streaks.
-  float crown = smoothstep(0.15, 0.85, topness) * mix(0.55, 1.0, trans) * sunI;
-  float under = smoothstep(0.2, 0.8, overhead * thickness);
-
-  // Warm sunlit white, blue-grey shadow. The mix stays gentle so it
-  // cannot form a white stripe along a cell boundary.
-  vec3 crownCol = clamp(brightTint * vec3(0.74, 0.72, 0.66), vec3(0.42), vec3(0.76));
-  vec3 coreCol = clamp(mix(vec3(0.50, 0.56, 0.66), darkTint, 0.08), vec3(0.40), vec3(0.68));
-  vec3 underCol = vec3(0.42, 0.50, 0.62);
-  float litMix = crown * mix(0.7, 1.0, wrapL) * 0.38;
-  vec3 albedo = mix(coreCol, crownCol, litMix);
-  albedo = mix(albedo, coreCol * 0.92, thickness * (1.0 - litMix) * smoothstep(0.4, 0.85, alpha) * 0.28);
-  albedo = mix(albedo, underCol, under * 0.3);
-  albedo = clamp(albedo, vec3(0.40), vec3(0.76));
+  // Phase: rain shafts brighten when the sun is in front of the camera.
+  float gPh = 0.55;
+  float phase = (1.0 - gPh * gPh) / pow(max(1.0 + gPh * gPh - 2.0 * gPh * L.z, 1e-3), 1.5);
+  phase = clamp(phase * 0.22, 0.0, 1.0);
+  float sunEl = clamp(L.y, 0.0, 1.0);
+  vec3 sunCol = mix(vec3(0.70, 0.40, 0.24), vec3(0.76, 0.73, 0.66), smoothstep(0.0, 0.35, sunEl));
+  vec3 amb = mix(vec3(0.32, 0.38, 0.48), vec3(0.46, 0.56, 0.68), smoothstep(0.0, 0.4, sunEl));
+  float baseShade = exp(-above * 4.5);
+  float scatter = trans * (0.5 + 0.5 * phase) * wrapL;
+  vec3 cloudLit = sunCol * scatter * baseShade * sunI + amb * (0.22 + 0.78 * baseShade) * 0.42;
+  cloudLit = mix(cloudLit, amb * 0.55, thickness * (1.0 - topness) * 0.35);
+  // Rain: forward scatter, brighter against a dark storm, not a flat sheet.
+  vec3 rainLit = mix(vec3(0.55, 0.60, 0.66), vec3(0.72, 0.78, 0.84), clamp(phase * (0.35 + 0.65 * (1.0 - sunEl)), 0.0, 1.0));
+  float cw = alpha;
+  float rw = precipA;
+  vec3 albedo = (cloudLit * cw + rainLit * rw) / max(cw + rw, 1e-3);
+  albedo = clamp(albedo * brightTint, vec3(0.32), vec3(0.78));
 
   outShade.particleCover = alpha;
   outShade.precipSoft = precipA;

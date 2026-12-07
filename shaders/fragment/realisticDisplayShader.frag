@@ -1009,9 +1009,9 @@ vec4 computeCloudSmokeColor(float cloudwater, float precip, float dustAmt, float
   // A hint of blue only in deep shade. Daylight clouds stay white-to-grey.
   float shadeGate = smoothstep(0.35, 0.90, darkAmt);
   puffCol = mix(puffCol, puffCol * navyChroma, shadeGate * 0.18);
-  // Dull grey veil. The saturated blue sheet read as plastic.
-  vec3 shaftCol = mix(vec3(0.55, 0.58, 0.64), precipTint, 0.22);
-  shaftCol *= mix(0.82, 1.0, clamp(lit, 0.0, 1.0));
+  // Shaft color follows the renderer: cool grey, brighter when backlit.
+  vec3 shaftCol = mix(vec3(0.58, 0.64, 0.70), precipTint, 0.35);
+  shaftCol = mix(shaftCol, vec3(0.72, 0.78, 0.84), (1.0 - clamp(lit, 0.0, 1.0)) * 0.35);
 
   vec3 cloudCol = (puffOpacity + shaftOpacity) > 1e-4
     ? (puffCol * puffOpacity + shaftCol * shaftOpacity * (1.0 - puffOpacity)) / max(cloudOpacity, 1e-4)
