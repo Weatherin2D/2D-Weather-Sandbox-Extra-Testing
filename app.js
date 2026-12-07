@@ -21794,7 +21794,7 @@ function drawSkewWindBarb(ctx, stemX, y, uMs, vMs)
   gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
 
   // load shaders
-  const SHADER_ASSET_VERSION = 135; // bump to bust CDN/browser cache after shader edits
+  const SHADER_ASSET_VERSION = 136; // bump to bust CDN/browser cache after shader edits
 
   var commonSource = await loadSourceFile('shaders/common.glsl');
   var commonDisplaySource = await loadSourceFile('shaders/commonDisplay.glsl');
@@ -32593,9 +32593,7 @@ function drawSkewWindBarb(ctx, stemX, y, uMs, vMs)
             gl.clear(gl.COLOR_BUFFER_BIT);         // clear precipitation feedback
             precipFeedbackReadyForRadar = false;
 
-            // Precipitation is a fluid field in the advection shader. The droplet
-            // transform-feedback pass is left off so cloud water is not consumed twice.
-            if (false && shouldRunPrecipitationThisIteration(i)) { // move precipitation, HUGE PERFORMANCE BOTTLENECK!
+            if (shouldRunPrecipitationThisIteration(i)) { // move precipitation, HUGE PERFORMANCE BOTTLENECK!
 
               srcVAO = even ? precipitationVao_0 : precipitationVao_1;
               destTF = even ? precipitationTF_1 : precipitationTF_0;
@@ -33206,7 +33204,7 @@ function drawSkewWindBarb(ctx, stemX, y, uMs, vMs)
 
       // Keep droplet overlay visible even under lite/perf scaling — lightning
       // frame spikes used to flip lite mode and make the drops vanish each flash.
-      if (false && guiControls.showDrops) {
+      if (guiControls.showDrops) {
         gl.enable(gl.BLEND);
         gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
         // draw drops over clouds

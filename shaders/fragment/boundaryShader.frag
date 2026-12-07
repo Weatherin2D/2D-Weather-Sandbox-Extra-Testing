@@ -787,10 +787,6 @@ void main()
 
         float realTempAboveSurface = potentialToRealT(baseAboveSurface[TEMPERATURE], texCoordX0Yp.y);
 
-        // Fluid snow: cold precipitation in the air cell above settles as snow.
-        if (KtoC(realTempAboveSurface) < 0.0)
-          water[SNOW] = clamp(water[SNOW] + max(waterAboveSurface[PRECIPITATION], 0.0) * 0.015, 0.0, maxSnowAccumulationCm);
-
         float evaporation = calcEvaporation(realTempAboveSurface, waterAboveSurface[TOTAL], vegetationInfluence(wall[VEGETATION]), water[SOIL_MOISTURE]) * 0.10 * max(soilMoistureLossMult, 0.0);
         evaporation *= mix(1.0, 0.12, clamp(water[SNOW] / fullWhiteSnowHeight, 0.0, 1.0));
 

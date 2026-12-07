@@ -136,9 +136,7 @@ void main()
 
     water.xyw = bilerpWall(waterTex, wallTex, fragCoord - velAtP).xyw; // centered (water.w = dust)
 
-    // Fluid precipitation falls with the wind. A modest fall keeps it in the
-    // column instead of skipping through the cloud in one step.
-    water[PRECIPITATION] = bilerpWall(waterTex, wallTex, fragCoord - velAtP + vec2(0.0, 0.12))[PRECIPITATION];
+    water[PRECIPITATION] = bilerpWall(waterTex, wallTex, fragCoord - velAtP + vec2(0, 0.05))[PRECIPITATION]; // precipitation visualization advected with flow, and downward
 
     smoke = bilerpWall(smokeTex, wallTex, fragCoord - velAtP).r; // combustion smoke, same advection as dust
 
@@ -168,33 +166,6 @@ void main()
     base[TEMPERATURE] += actualTempChange;
     realTemp += actualTempChange;
     water[CLOUD] = max(water[CLOUD] + condensation, 0.0);
-
-    // Slow autoconversion. Only the excess above the threshold leaves the
-    // cloud, and latent heat is not added again (it was released when the
-    // vapor condensed). A fast rate was emptying the cloud every few steps.
-    {
-      float pThresh = realTemp > CtoK(0.0) ? 1.0 : 0.02;
-      float excess = max(water[CLOUD] - pThresh, 0.0);
-      if (excess > 0.0 && base[TEMPERATURE] < 500.0) {
-        float conv = min(excess * 0.004, water[CLOUD] * 0.02);
-        water[CLOUD] = max(water[CLOUD] - conv, 0.0);
-        water[TOTAL] = max(water[TOTAL] - conv, 0.0);
-        water[PRECIPITATION] += conv;
-      }
-
-      float deficit = max(maxWater(realTemp) - water[TOTAL], 0.0);
-      float evapP = min(water[PRECIPITATION] * 0.01, deficit * 0.02);
-      water[PRECIPITATION] = max(water[PRECIPITATION] - evapP, 0.0);
-      water[TOTAL] += evapP;
-      base[TEMPERATURE] -= evapP * evapHeat;
-
-      // Cap so a column cannot stack into a runaway precip mass.
-      water[PRECIPITATION] = min(water[PRECIPITATION], 4.0);
-
-      // Rain out of the lowest air cell onto the surface.
-      if (texture(wallTex, texCoordX0Ym)[DISTANCE] == 0)
-        water[PRECIPITATION] *= 0.85;
-    }
 
 
     // Radiative cooling and heating effects
