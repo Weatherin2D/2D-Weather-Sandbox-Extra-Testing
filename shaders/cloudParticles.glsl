@@ -105,9 +105,11 @@ CloudParticleShading shadeParticleCloud(
   // The visible edge is the blur. The raw cell only fills the interior.
   float alpha = clamp(max(coreA * 0.85, edgeA), 0.0, 1.0);
 
-  float precipA = 1.0 - exp(-max(prec, blurP) * 12.0 * ds);
-  precipA *= smoothstep(0.004, 0.08, max(prec, blurP)) * (1.0 - smoothstep(0.22, 0.62, alpha));
-  precipA = clamp(precipA, 0.0, 1.0);
+  // Thin haze, not a solid Beer volume. The exp curve was turning rain into a plastic sheet.
+  float pBody = max(prec, blurP);
+  float precipA = smoothstep(0.01, 0.4, pBody) * 0.42;
+  precipA *= 1.0 - smoothstep(0.12, 0.5, alpha);
+  precipA = clamp(precipA, 0.0, 0.42);
 
   if (alpha < 0.004 && precipA < 0.004)
     return outShade;
@@ -157,7 +159,7 @@ CloudParticleShading shadeParticleCloud(
   outShade.particleCover = alpha;
   outShade.precipSoft = precipA;
   outShade.billow = alpha;
-  outShade.opacity = clamp(max(alpha, precipA * 0.55), 0.0, 1.0);
+  outShade.opacity = clamp(max(alpha, precipA * 0.2), 0.0, 1.0);
   outShade.visualWeight = max(max(dens, blurD) * 10.0 * ds, 0.0);
   outShade.albedo = clamp(albedo, 0.0, 1.0);
   return outShade;

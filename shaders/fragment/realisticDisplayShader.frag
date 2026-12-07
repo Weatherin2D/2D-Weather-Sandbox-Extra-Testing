@@ -1009,11 +1009,9 @@ vec4 computeCloudSmokeColor(float cloudwater, float precip, float dustAmt, float
   // A hint of blue only in deep shade. Daylight clouds stay white-to-grey.
   float shadeGate = smoothstep(0.35, 0.90, darkAmt);
   puffCol = mix(puffCol, puffCol * navyChroma, shadeGate * 0.18);
-  // Wide faint haze under the base. Not a second cloud and not a hard stripe.
-  // Rain is a cool blue-grey; snow stays in precipTint (already pale blue-white).
-  vec3 rainCol = vec3(0.42, 0.52, 0.66);
-  vec3 shaftCol = mix(rainCol, precipTint, clamp(rainSnowFactor, 0.0, 1.0));
-  shaftCol *= mix(0.9, 1.02, clamp(lit, 0.0, 1.0));
+  // Dull grey veil. The saturated blue sheet read as plastic.
+  vec3 shaftCol = mix(vec3(0.55, 0.58, 0.64), precipTint, 0.22);
+  shaftCol *= mix(0.82, 1.0, clamp(lit, 0.0, 1.0));
 
   vec3 cloudCol = (puffOpacity + shaftOpacity) > 1e-4
     ? (puffCol * puffOpacity + shaftCol * shaftOpacity * (1.0 - puffOpacity)) / max(cloudOpacity, 1e-4)
