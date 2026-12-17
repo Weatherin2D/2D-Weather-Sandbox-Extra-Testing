@@ -82,6 +82,9 @@ void main()
   newMass = mass;         // amount of water and ice carried
   newDensity = density;   // determines fall speed
 
+  // Match lightingShader: process rates were tuned at vertical res 300.
+  // At coarser Y, cells are taller — scale growth/phase-change/fall accordingly.
+  float cellHComp = 300.0 / max(resolution.y, 1.0);
 
   if (mass[WATER] < 0.) { // inactive
                           /*
@@ -119,7 +122,8 @@ void main()
       float spawnChance = ((water[CLOUD] - threshold) / (inactiveDroplets + 10.0)) * resolution.x * resolution.y * spawnChanceMult; // 20.0  50.0
       spawnChance = clamp(simFiniteOr(spawnChance, 0.0), 0.0, 1.0e6);
 
-      float nrmRand = fract(pow(water[CLOUD] * 10.0, 2.0));
+      // Must be real random — cloud-derived fract(pow(...)) gated most warm-cloud cells out of spawning.
+      float nrmRand = random2d(vec2(mass[WATER] * 0.2324, iterNum * 0.1783 + random(mass[ICE])));
 
       if (spawnChance > nrmRand) {                                       // spawn precipitation particle
         spawned = true;
@@ -134,7 +138,8 @@ void main()
           vec4 lightningData = texture(lightningDataTex, vec2(0.5)); // data from last lightning bolt
 
           const float lightningCloudDensityThreshold = 2.5;          // 3.0
-          const float lightningChanceMultiplier = 0.0033;
+          // Baseline at Frequency=1 (lightningChanceMult≈1); top end is extreme via mult.
+          const float lightningChanceMultiplier = 0.0022;
 
           float cloudPlusPrecipDensity = water[CLOUD] + water[PRECIPITATION];
 
@@ -294,14 +299,14 @@ void main()
 
       // growthRate = 0.0;                                                                                                                  // for debug
 
-      float growth = water[CLOUD] * growthRate * surfaceArea;
+      float growth = water[CLOUD] * growthRate * surfaceArea * cellHComp;
 
-      growth += max(relativeHumidity - 1.0, 0.) * max(-30.0 - KtoC(realTemp), 0.) * 0.0001; // increase growthrate below -30 C and above 100% relative humidity
+      growth += max(relativeHumidity - 1.0, 0.) * max(-30.0 - KtoC(realTemp), 0.) * 0.0000; // increase growthrate below -30 C and above 100% relative humidity
 
 
       // Hail growth enhancement:
       if (realTemp < CtoK(0.0) && water[CLOUD] > 0.0 && density == 1.0) { // below freezing
-        growth += surfaceArea * water[PRECIPITATION] * 0.0030; // rain freezing onto hail
+        growth += surfaceArea * water[PRECIPITATION] * 0.0030 * cellHComp; // rain freezing onto hail
       }
 
       feedback[VAPOR] -= growth * 1.0; // takes water from the air
@@ -312,7 +317,7 @@ void main()
         newMass[ICE] += growth;   // ice growth
         feedback[HEAT] += growth * meltingHeat;
 
-        float freezing = min((CtoK(0.0) - realTemp) * freezingRate * surfaceArea, newMass[WATER]); // rain freezing
+        float freezing = min((CtoK(0.0) - realTemp) * freezingRate * surfaceArea * cellHComp, newMass[WATER]); // rain freezing
         newMass[WATER] -= freezing;
         newMass[ICE] += freezing;
         feedback[HEAT] += freezing * meltingHeat;
@@ -320,7 +325,7 @@ void main()
       } else {                                                                                                    // above freezing
         newMass[WATER] += growth;                                                                                 // water growth
 
-        float melting = min((realTemp - CtoK(0.0)) * meltingRate * surfaceArea /* / newDensity */, newMass[ICE]); // snow / hail melting
+        float melting = min((realTemp - CtoK(0.0)) * meltingRate * surfaceArea * cellHComp /* / newDensity */, newMass[ICE]); // snow / hail melting
         newMass[ICE] -= melting;
         newMass[WATER] += melting;
         feedback[HEAT] -= melting * meltingHeat;
@@ -334,7 +339,7 @@ void main()
       if (newMass[ICE] > 0.0)                                                                        // if any ice
         dropletTemp = min(dropletTemp, CtoK(0.0));                                                   // temp can not be more than 0 C
 
-      float evapAndSubli = max((maxWater(dropletTemp) - water[TOTAL]) * surfaceArea * evapRate, 0.); // evaporation and sublimation only positive
+      float evapAndSubli = max((maxWater(dropletTemp) - water[TOTAL]) * surfaceArea * evapRate * cellHComp, 0.); // evaporation and sublimation only positive
 
       // evapAndSubli = 0.0000;                                                                         // remove quickly for DEBUG
 
@@ -353,7 +358,7 @@ void main()
       // Update position
       // move with air    * 2. because droplet position goes from -1. to 1
       newPos += simClampVel(base.xy) / max(resolution, vec2(1.0)) * 2.;
-      newPos.y -= fallSpeed * newDensity * sqrt(totalMass / surfaceArea); // fall speed relative to air
+      newPos.y -= fallSpeed * newDensity * sqrt(totalMass / surfaceArea) * cellHComp; // fall speed relative to air
       /*
        // falling at fixed speed:
       float cellHeight = texelSize.y * 12000.0; // in meters
