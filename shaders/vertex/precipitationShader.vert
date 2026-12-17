@@ -31,15 +31,9 @@ uniform float dryLapse;
 uniform float iterNum;          // used as seed for random function
 uniform float numDroplets;      // total number of droplets
 uniform float inactiveDroplets; // used to maintain constant spawnrate
+
 uniform float evapHeat;
 uniform float meltingHeat;
-
-// Brush (TOOL_PRECIP = 5): force-spawn / remove droplets under the cursor
-uniform vec4 userInputValues; // xpos  ypos  intensity  brushSize(cells/2)
-uniform int userInputType;
-uniform bool wrapHorizontally;
-#define BRUSH_INTENSITY 2
-#define BRUSH_SIZE 3
 
 // prcipitation settings:
 uniform float aboveZeroThreshold; // 1.0
@@ -48,13 +42,6 @@ uniform float spawnChanceMult;    //
 uniform float snowDensity;        // 0.2 - 0.5
 uniform float fallSpeed;          // 0.0003
 uniform float growthRate0C;       // 0.0005
-// Lightning GUI → precip snow-path storm bolts (writes lightningDataTex for Enhanced SDF).
-uniform int lightningEnabled;           // 0 = never spawn from precip
-uniform float lightningChanceMult;      // Frequency scale (1 = realistic, 100 ≈ extreme)
-uniform float lightningCgWeight;        // cloudToGroundFrequency
-uniform float lightningSpiderWeight;    // spiderLightningFrequency
-uniform float lightningIcWeight;        // intracloudFrequency
-uniform float lightningMinItersSinceLast; // cooldown between precip bolts
 uniform float growthRate_30C;     // 0.01
 uniform float freezingRate;       // 0.0002
 uniform float meltingRate;        // 0.0015
@@ -81,7 +68,6 @@ void main()
   newPos = dropPosition;
   newMass = mass;         // amount of water and ice carried
   newDensity = density;   // determines fall speed
-
 
   if (mass[WATER] < 0.) { // inactive
                           /*
@@ -117,7 +103,8 @@ void main()
                                                                 //  float spawnChance = (water[CLOUD] - threshold) / inactiveDroplets * resolution.x * resolution.y * spawnChanceMult;
 
       float spawnChance = ((water[CLOUD] - threshold) / (inactiveDroplets + 10.0)) * resolution.x * resolution.y * spawnChanceMult; // 20.0  50.0
-      spawnChance = clamp(simFiniteOr(spawnChance, 0.0), 0.0, 1.0e6);
+
+      //    float nrmRand = random2d(vec2(mass[WATER] * 0.2324, iterNum * 0.1783 + random(mass[ICE]))); // normalized random value
 
       float nrmRand = fract(pow(water[CLOUD] * 10.0, 2.0));
 
@@ -134,36 +121,22 @@ void main()
           vec4 lightningData = texture(lightningDataTex, vec2(0.5)); // data from last lightning bolt
 
           const float lightningCloudDensityThreshold = 2.5;          // 3.0
-          const float lightningChanceMultiplier = 0.0033;
+          const float lightningChanceMultiplier = 0.0033;            // 0.0011
 
           float cloudPlusPrecipDensity = water[CLOUD] + water[PRECIPITATION];
 
-          float lightningSpawnChance = max((cloudPlusPrecipDensity - lightningCloudDensityThreshold) * lightningChanceMultiplier, 0.)
-            * max(lightningChanceMult, 0.0);
+          float lightningSpawnChance = max((cloudPlusPrecipDensity - lightningCloudDensityThreshold) * lightningChanceMultiplier, 0.);
 
-          float minIters = max(lightningMinItersSinceLast, 2.0);
+          const float minIterationsSinceLastLightningBolt = 30.; // 50.
 
-          if (lightningEnabled != 0 &&
-              lightningData[START_ITERNUM] < iterNum - minIters &&
+          if (lightningData[START_ITERNUM] < iterNum - minIterationsSinceLastLightningBolt &&
               random2d(vec2(base[TEMPERATURE] * 0.2324, water[TOTAL] * 7.7)) < lightningSpawnChance) { // Spawn lightning
             lightningSpawned = true;
             isActive = false;
             gl_PointSize = 1.0;
             feedback.xy = texCoord;
             feedback[START_ITERNUM] = iterNum;
-            // Map Frequency GUI weights → SDF intensity: >1 CG bolt, 0.5..1 spider/cloud.
-            float wCg = max(lightningCgWeight, 0.0);
-            float wSp = max(lightningSpiderWeight, 0.0);
-            float wIc = max(lightningIcWeight, 0.0);
-            float wSum = max(wCg + wSp + wIc, 1e-4);
-            float typePick = random2d(texCoord * 1.73 + iterNum * 0.019);
-            float mag = clamp(cloudPlusPrecipDensity / 10.0 + (random2d(texCoord) - 0.5) * 0.35, 0.2, 1.0);
-            if (typePick < wCg / wSum)
-              feedback[INTENSITY] = clamp(1.35 + mag * 1.8, 1.2, 4.0);
-            else if (typePick < (wCg + wSp) / wSum)
-              feedback[INTENSITY] = clamp(0.62 + mag * 0.35, 0.55, 0.95);
-            else
-              feedback[INTENSITY] = clamp(0.58 + mag * 0.30, 0.52, 0.90);
+            feedback[INTENSITY] = clamp(cloudPlusPrecipDensity / 10.0 + (random2d(texCoord) - 0.5), 0.01, 4.0);
             gl_Position = vec4(vec2(-1. + texelSize.x * 3., -1. + texelSize.y), 0.0, 1.0); // render to bottem left corner (1, 0)
           }
         } else {
@@ -171,53 +144,7 @@ void main()
           newMass[ICE] = 0.0;
           newDensity = 1.0;
         }
-        // VAPOR shares channel 2 with START_ITERNUM — do not overwrite lightning stamp
-        if (!lightningSpawned)
-          feedback[VAPOR] -= initalMass;
-      }
-    }
-
-    // Precipitation brush: force-spawn droplets inside the brush (does not require cloud water)
-    if (!spawned && userInputType == 5 && userInputValues[BRUSH_INTENSITY] > 0.0) {
-      float brushRadiusUV = max(userInputValues[BRUSH_SIZE] * texelSize.y, texelSize.y);
-      float areaCells = 3.14159265 * userInputValues[BRUSH_SIZE] * userInputValues[BRUSH_SIZE];
-      if (userInputValues.x < -0.5)
-        areaCells = max(2.0 * userInputValues[BRUSH_SIZE] * resolution.x, 1.0);
-      float brushSpawnChance = (userInputValues[BRUSH_INTENSITY] * areaCells * 0.08) / (inactiveDroplets + 10.0);
-      float nrmRandBrush = random2d(vec2(mass[WATER] * 0.91, iterNum * 0.317 + mass[ICE]));
-      if (brushSpawnChance > nrmRandBrush) {
-        float u1 = random2d(vec2(mass[ICE] * 0.44, iterNum * 0.219));
-        float u2 = random2d(vec2(mass[WATER] * 0.71, iterNum * 0.533));
-        if (userInputValues.x < -0.5) {
-          texCoord = vec2(u1, clamp(userInputValues.y + (u2 - 0.5) * 2.0 * brushRadiusUV, 0.0, 1.0));
-        } else {
-          float ang = u1 * 6.2831853;
-          float rad = sqrt(u2) * brushRadiusUV;
-          float px = userInputValues.x + cos(ang) * rad;
-          if (wrapHorizontally)
-            px = fract(px);
-          else
-            px = clamp(px, 0.0, 1.0);
-          texCoord = vec2(px, clamp(userInputValues.y + sin(ang) * rad, 0.0, 1.0));
-        }
-        base = texture(baseTex, texCoord);
-        water = texture(waterTex, texCoord);
-        realTemp = potentialToRealT(base[TEMPERATURE]);
-        if (base[TEMPERATURE] < 500.) { // not inside a wall
-          spawned = true;
-          newPos = vec2((texCoord.x - 0.5) * 2., (texCoord.y - 0.5) * 2.);
-          if (realTemp < CtoK(0.0)) {
-            newMass[WATER] = 0.0;
-            newMass[ICE] = initalMass;
-            feedback[HEAT] += newMass[ICE] * meltingHeat;
-            newDensity = snowDensity;
-          } else {
-            newMass[WATER] = initalMass;
-            newMass[ICE] = 0.0;
-            newDensity = 1.0;
-          }
-          feedback[VAPOR] -= initalMass;
-        }
+        feedback[VAPOR] -= initalMass;
       }
     }
 
@@ -248,26 +175,7 @@ void main()
 
     float totalMass = newMass[WATER] + newMass[ICE];
 
-    // Invert precip brush: remove droplets under the cursor
-    bool brushKill = false;
-    if (userInputType == 5 && userInputValues[BRUSH_INTENSITY] < 0.0) {
-      float brushRadiusUV = max(userInputValues[BRUSH_SIZE] * texelSize.y, texelSize.y);
-      vec2 dropUV = vec2(newPos.x * 0.5 + 0.5, newPos.y * 0.5 + 0.5);
-      if (userInputValues.x < -0.5) {
-        brushKill = abs(userInputValues.y - dropUV.y) < brushRadiusUV;
-      } else {
-        float dx = wrapHorizontally ? absHorizontalDist(userInputValues.x, dropUV.x) : abs(userInputValues.x - dropUV.x);
-        float dy = abs(userInputValues.y - dropUV.y);
-        brushKill = length(vec2(dx, dy)) < brushRadiusUV;
-      }
-    }
-
-    if (brushKill) {
-      feedback = vec4(0.0);
-      deposition = vec2(0.0);
-      disableDroplet();
-
-    } else if (totalMass < 0.04) { // to small
+    if (totalMass < 0.04) { // to small
                             // evaporation of residual droplet
       feedback[HEAT] = -(totalMass * evapHeat);
       feedback[VAPOR] = totalMass;
@@ -287,7 +195,7 @@ void main()
     } else { // update droplet
 
       // float surfaceArea = sqrt(totalMass); // As if droplet is a circle (2D)
-      float surfaceArea = pow(max(simFiniteOr(totalMass, 0.0), 0.0), 1. / 3.); // As if droplet is a sphere (3D)
+      float surfaceArea = pow(totalMass, 1. / 3.); // As if droplet is a sphere (3D)
 
       // float growthRate = clamp(map_range(realTemp, CtoK(0.0), CtoK(-30.0), growthRate0C, growthRate_30C), growthRate0C, growthRate_30C); // the colder it gets the faster ice forms
       float growthRate = max(map_range(realTemp, CtoK(0.0), CtoK(-30.0), growthRate0C, growthRate_30C), growthRate0C); // the colder it gets the faster ice forms
@@ -301,7 +209,7 @@ void main()
 
       // Hail growth enhancement:
       if (realTemp < CtoK(0.0) && water[CLOUD] > 0.0 && density == 1.0) { // below freezing
-        growth += surfaceArea * water[PRECIPITATION] * 0.0030; // rain freezing onto hail
+        growth += surfaceArea * water[PRECIPITATION] * 0.0030;            // rain freezing onto hail
       }
 
       feedback[VAPOR] -= growth * 1.0; // takes water from the air
@@ -320,7 +228,7 @@ void main()
       } else {                                                                                                    // above freezing
         newMass[WATER] += growth;                                                                                 // water growth
 
-        float melting = min((realTemp - CtoK(0.0)) * meltingRate * surfaceArea /* / newDensity */, newMass[ICE]); // snow / hail melting
+        float melting = min((realTemp - CtoK(0.0)) * meltingRate * surfaceArea /* / newDensity */, newMass[ICE]); // 0.0002 snow / hail melting
         newMass[ICE] -= melting;
         newMass[WATER] += melting;
         feedback[HEAT] -= melting * meltingHeat;
@@ -334,7 +242,7 @@ void main()
       if (newMass[ICE] > 0.0)                                                                        // if any ice
         dropletTemp = min(dropletTemp, CtoK(0.0));                                                   // temp can not be more than 0 C
 
-      float evapAndSubli = max((maxWater(dropletTemp) - water[TOTAL]) * surfaceArea * evapRate, 0.); // evaporation and sublimation only positive
+      float evapAndSubli = max((maxWater(dropletTemp) - water[TOTAL]) * surfaceArea * evapRate, 0.); // 0.0005 evaporation and sublimation only positive
 
       // evapAndSubli = 0.0000;                                                                         // remove quickly for DEBUG
 
@@ -352,7 +260,7 @@ void main()
 
       // Update position
       // move with air    * 2. because droplet position goes from -1. to 1
-      newPos += simClampVel(base.xy) / max(resolution, vec2(1.0)) * 2.;
+      newPos += base.xy / resolution * 2.;
       newPos.y -= fallSpeed * newDensity * sqrt(totalMass / surfaceArea); // fall speed relative to air
       /*
        // falling at fixed speed:
@@ -366,16 +274,16 @@ void main()
 
       newPos.x = mod(newPos.x + 1., 2.) - 1.; // wrap horizontal position around map edges
 
-      feedback[MASS] = simFiniteOr(totalMass, 0.0);
+      feedback[MASS] = totalMass;
 
     }               // update
 
 #define pntSize 12. // 16.
     const float pntSurface = pntSize * pntSize;
     // devide by suface area to keep total amount constant
-    feedback[MASS] = simFiniteOr(feedback[MASS], 0.0) / pntSurface;
-    feedback[HEAT] = simFiniteOr(feedback[HEAT], 0.0) / pntSurface;
-    feedback[VAPOR] = simFiniteOr(feedback[VAPOR], 0.0) / pntSurface;
+    feedback[MASS] /= pntSurface;
+    feedback[HEAT] /= pntSurface;
+    feedback[VAPOR] /= pntSurface;
 
     deposition[RAIN_DEPOSITION] /= pntSize; // only width matters because it's only applied at surface layer
     deposition[SNOW_DEPOSITION] /= pntSize; // only width matters because it's only applied at surface layer
@@ -385,7 +293,7 @@ void main()
     gl_Position = vec4(newPos, 0.0, 1.0);
   } // active
 
-  position_out = vec2(simFiniteOr(newPos.x, 0.0), simFiniteOr(newPos.y, 0.0));
-  mass_out = vec2(simFiniteOr(newMass.x, -2.0), simFiniteOr(newMass.y, 0.0));
-  density_out = clamp(simFiniteOr(newDensity, 1.0), 0.0, 8.0);
+  position_out = newPos;
+  mass_out = newMass;
+  density_out = max(newDensity, 0.);
 }
